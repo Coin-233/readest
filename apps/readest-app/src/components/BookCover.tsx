@@ -65,7 +65,11 @@ const BookCover: React.FC<BookCoverProps> = memo<BookCoverProps>(
       reportedThumbnail ?? getInitializedAppService()?.getCoverThumbnailUrl(book) ?? null;
     const usableThumbnail = matchingThumbnail === failedThumbnailUrl ? null : matchingThumbnail;
     const metadataCoverImageUrl = book.metadata?.coverImageUrl || null;
-    const coverImageUrl = metadataCoverImageUrl || usableThumbnail || book.coverImageUrl || null;
+    // Where covers show as thumbnails only, the title panel stands in until one is made.
+    const originalCoverUrl = getInitializedAppService()?.coverThumbnailsOnly
+      ? null
+      : book.coverImageUrl;
+    const coverImageUrl = metadataCoverImageUrl || usableThumbnail || originalCoverUrl || null;
     const shelfHideCovers = useContext(HideBookCoversContext);
     const defaultShelfCovers = useDefaultBookshelfCovers();
     const hideCovers = shelfHideCovers ?? defaultShelfCovers.hideCovers;
