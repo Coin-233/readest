@@ -6,7 +6,7 @@ packages:
   - packages/foliate-js
 
 allowBuilds:
-  '@sentry/cli': true
+  '@sentry/cli': set this to true or false
   core-js: true
   edgedriver: true
   esbuild: true
