@@ -6,6 +6,7 @@ import {
   isAnkiAllowed,
   isCustomizationAllowed,
   isCustomTranslatorAllowed,
+  isCustomTTSAllowed,
   isSelfHosted,
 } from '@/utils/access';
 
@@ -78,9 +79,6 @@ describe('self-hosted deployments', () => {
   });
 });
 
-// Custom translators (the user's own LLM endpoint or DeepL key) are premium.
-// The reader decides from the session token alone, so a signed-out reader is
-// locked unless the deployment is self-hosted.
 describe('isCustomTranslatorAllowed', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -94,15 +92,16 @@ describe('isCustomTranslatorAllowed', () => {
     expect(isCustomTranslatorAllowed(mockToken({ customization_purchased: true }))).toBe(true);
   });
 
-  it('denies a free user and a storage-only buyer', () => {
-    expect(isCustomTranslatorAllowed(mockToken({ plan: 'free' }))).toBe(false);
+  it('allows a free user and a storage-only buyer when unlocked locally', () => {
+    expect(isCustomTranslatorAllowed(mockToken({ plan: 'free' }))).toBe(true);
     expect(
       isCustomTranslatorAllowed(mockToken({ plan: 'free', storage_purchased_bytes: 1e9 })),
-    ).toBe(false);
+    ).toBe(true);
   });
 
-  it('denies a signed-out reader', () => {
-    expect(isCustomTranslatorAllowed(null)).toBe(false);
+  it('allows a signed-out reader when unlocked locally', () => {
+    expect(isCustomTranslatorAllowed(null)).toBe(true);
+    expect(isCustomTTSAllowed(null)).toBe(true);
   });
 
   it('allows a signed-out reader on a self-hosted deployment', () => {
@@ -112,11 +111,11 @@ describe('isCustomTranslatorAllowed', () => {
 });
 
 describe('isAnkiAllowed', () => {
-  it('needs a paid plan or the customization purchase', () => {
-    expect(isAnkiAllowed('free', false)).toBe(false);
+  it('is allowed for every plan when unlocked locally', () => {
+    expect(isAnkiAllowed('free', false)).toBe(true);
     expect(isAnkiAllowed('plus', false)).toBe(true);
     expect(isAnkiAllowed('pro', false)).toBe(true);
     expect(isAnkiAllowed('free', true)).toBe(true);
-    expect(isAnkiAllowed('purchase', false)).toBe(false);
+    expect(isAnkiAllowed('purchase', false)).toBe(true);
   });
 });
