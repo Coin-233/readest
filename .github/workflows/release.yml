@@ -219,22 +219,14 @@ jobs:
       - name: Create .env.local for Next.js
         shell: bash
         env:
-          NEXT_PUBLIC_POSTHOG_KEY: ${{ secrets.NEXT_PUBLIC_POSTHOG_KEY }}
-          NEXT_PUBLIC_POSTHOG_HOST: ${{ secrets.NEXT_PUBLIC_POSTHOG_HOST }}
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
           set -euo pipefail
           : > .env.local
           echo "NEXT_PUBLIC_APP_PLATFORM=tauri" >> .env.local
-          if [ -n "${NEXT_PUBLIC_POSTHOG_KEY:-}" ]; then echo "NEXT_PUBLIC_POSTHOG_KEY=${NEXT_PUBLIC_POSTHOG_KEY}" >> .env.local; fi
-          if [ -n "${NEXT_PUBLIC_POSTHOG_HOST:-}" ]; then echo "NEXT_PUBLIC_POSTHOG_HOST=${NEXT_PUBLIC_POSTHOG_HOST}" >> .env.local; fi
           if [ -n "${NEXT_PUBLIC_SUPABASE_URL:-}" ]; then echo "NEXT_PUBLIC_SUPABASE_URL=${NEXT_PUBLIC_SUPABASE_URL}" >> .env.local; fi
           if [ -n "${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}" ]; then echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=${NEXT_PUBLIC_SUPABASE_ANON_KEY}" >> .env.local; fi
-          if [ -n "${SENTRY_DSN:-}" ]; then echo "SENTRY_DSN=${SENTRY_DSN}" >> .env.local; fi
-          if [ -n "${SENTRY_AUTH_TOKEN:-}" ]; then echo "SENTRY_AUTH_TOKEN=${SENTRY_AUTH_TOKEN}" >> .env.local; fi
           cp .env.local apps/readest-app/.env.local
 
       - name: Disable updater artifacts when signing key is absent
