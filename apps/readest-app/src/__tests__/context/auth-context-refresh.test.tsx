@@ -12,7 +12,6 @@ vi.mock('@/utils/supabase', () => ({
     },
   },
 }));
-vi.mock('posthog-js', () => ({ default: { identify: vi.fn() } }));
 afterEach(cleanup);
 
 it.each([

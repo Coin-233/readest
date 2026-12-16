@@ -30,7 +30,6 @@ vi.mock('@/utils/supabase', () => ({
     },
   },
 }));
-vi.mock('posthog-js', () => ({ default: { identify: vi.fn() } }));
 vi.mock('@/libs/payment/gift/client', () => ({ claimGiftCards: vi.fn().mockResolvedValue(0) }));
 vi.mock('@/libs/syncDevices', () => ({
   hasDeviceLimit: h.hasDeviceLimit,

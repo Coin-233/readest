@@ -19,7 +19,6 @@ vi.mock('@/utils/supabase', () => ({
     },
   },
 }));
-vi.mock('posthog-js', () => ({ default: { identify: vi.fn() } }));
 vi.mock('@/libs/payment/gift/client', () => ({ claimGiftCards: h.claimGiftCards }));
 
 import { AuthProvider, useAuth } from '@/context/AuthContext';

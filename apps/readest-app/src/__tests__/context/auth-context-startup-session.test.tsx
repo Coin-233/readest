@@ -17,8 +17,6 @@ vi.mock('@/utils/supabase', () => ({
   },
 }));
 
-vi.mock('posthog-js', () => ({ default: { identify: vi.fn() } }));
-
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 
 // Each test's client has its own storage key, and so its own lock: a client
