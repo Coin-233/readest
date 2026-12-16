@@ -4,6 +4,7 @@
   "repository": "readest/readest",
   "scripts": {
     "test": "pnpm --filter @readest/readest-app test",
+    "test:full": "pnpm --filter @readest/readest-app test:full",
     "test:lua": "pnpm --filter @readest/readest-app test:lua",
     "lint": "pnpm --filter @readest/readest-app lint",
     "lint:lua": "pnpm --filter @readest/readest-app lint:lua",
