@@ -98,6 +98,8 @@ jobs:
               --generate-notes
           fi
 
+          .github/scripts/retry.sh gh release upload "$tag" apps/readest-app/release-notes.json --clobber
+
           platforms="${INPUT_PLATFORMS:-all}"
           include_plugins="${INPUT_PLUGINS:-false}"
 
@@ -229,16 +231,21 @@ jobs:
           if [ -n "${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}" ]; then echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=${NEXT_PUBLIC_SUPABASE_ANON_KEY}" >> .env.local; fi
           cp .env.local apps/readest-app/.env.local
 
-      - name: Disable updater artifacts when signing key is absent
-        if: matrix.config.release != 'android'
+      - name: Configure updater signing key
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
         run: |
           set -euo pipefail
-          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+          conf=apps/readest-app/src-tauri/tauri.conf.json
+          if [ -n "${TAURI_SIGNING_PUBLIC_KEY:-}" ]; then
+            echo "Injecting custom TAURI_SIGNING_PUBLIC_KEY into tauri.conf.json and constants.ts"
+            jq --arg pk "$TAURI_SIGNING_PUBLIC_KEY" '.plugins.updater.pubkey = $pk' "$conf" > "$conf.tmp" && mv "$conf.tmp" "$conf"
+            node -e "const fs=require('fs');const p='apps/readest-app/src/services/constants.ts';const pk=process.env.TAURI_SIGNING_PUBLIC_KEY.trim();const s=fs.readFileSync(p,'utf8').replace(/(export const READEST_UPDATER_PUBKEY =\s*')[^']*(')/, '\$1'+pk+'\$2');fs.writeFileSync(p,s);"
+          fi
+          if [ "${{ matrix.config.release }}" != "android" ] && [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             echo "TAURI_SIGNING_PRIVATE_KEY not set; disabling updater artifact signing"
-            conf=apps/readest-app/src-tauri/tauri.conf.json
             jq '.bundle.createUpdaterArtifacts = false' "$conf" > "$conf.tmp" && mv "$conf.tmp" "$conf"
           fi
 
@@ -254,6 +261,7 @@ jobs:
           ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
           TAURI_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
         run: |
           set -euo pipefail
           version="${{ needs.prepare-release.outputs.release_version }}"
@@ -262,6 +270,10 @@ jobs:
           pnpm tauri android init
           pnpm tauri icon ../../data/icons/readest-book.png
           git checkout .
+          if [ -n "${TAURI_SIGNING_PUBLIC_KEY:-}" ]; then
+            jq --arg pk "$TAURI_SIGNING_PUBLIC_KEY" '.plugins.updater.pubkey = $pk' src-tauri/tauri.conf.json > src-tauri/tauri.conf.json.tmp && mv src-tauri/tauri.conf.json.tmp src-tauri/tauri.conf.json
+            node -e "const fs=require('fs');const p='src/services/constants.ts';const pk=process.env.TAURI_SIGNING_PUBLIC_KEY.trim();const s=fs.readFileSync(p,'utf8').replace(/(export const READEST_UPDATER_PUBKEY =\s*')[^']*(')/, '\$1'+pk+'\$2');fs.writeFileSync(p,s);"
+          fi
 
           pushd src-tauri/gen/android
           if [ -n "${ANDROID_KEY_BASE64:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
