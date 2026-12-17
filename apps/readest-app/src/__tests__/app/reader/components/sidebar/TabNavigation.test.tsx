@@ -31,6 +31,21 @@ describe('Sidebar TabNavigation', () => {
       ['TOC', 'false'],
       ['Annotate', 'true'],
       ['Bookmark', 'false'],
+      ['Images', 'false'],
+    ]);
+  });
+
+  it('marks the images tab as pressed when active', () => {
+    render(<TabNavigation activeTab='images' onTabChange={vi.fn()} />);
+
+    const pressed = screen
+      .getAllByRole('button')
+      .map((tab) => [tab.getAttribute('aria-label'), tab.getAttribute('aria-pressed')]);
+    expect(pressed).toEqual([
+      ['TOC', 'false'],
+      ['Annotate', 'false'],
+      ['Bookmark', 'false'],
+      ['Images', 'true'],
     ]);
   });
 });

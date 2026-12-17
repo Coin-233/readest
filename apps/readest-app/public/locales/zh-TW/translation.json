@@ -3115,5 +3115,10 @@
   "Readest only accesses the files it creates in your Dropbox.": "Readest 只會存取它在您的 Dropbox 中建立的檔案。",
   "Dropbox": "Dropbox",
   "Sync your library, reading progress, and highlights with your Dropbox.": "將您的書庫、閱讀進度和高亮與您的 Dropbox 同步。",
-  "Sync with Dropbox": "與 Dropbox 同步"
+  "Sync with Dropbox": "與 Dropbox 同步",
+  "Images": "圖片",
+  "No Images": "暫無圖片",
+  "Image {{number}}": "圖片 {{number}}",
+  "{{count}} images_other": "{{count}} 張圖片",
+  "Go to Location": "定位到書中位置"
 }

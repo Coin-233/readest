@@ -735,6 +735,7 @@ export class DocumentLoader {
           } else {
             book = await makeComicBook(loader, this.file);
           }
+          Object.assign(book, { loadBlob: loader.loadBlob });
           format = 'CBZ';
         } else if (this.isFBZ()) {
           const entry = entries.find((entry) => entry.filename.endsWith(`.${EXTS.FB2}`));

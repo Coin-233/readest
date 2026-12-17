@@ -293,6 +293,9 @@ export function buildHtmlBook(
       return { index, anchor: (doc: Document) => doc.getElementById(b) };
     },
     isExternal: (uri: string): boolean => isExternalUri(uri),
+    loadBlob: loadImage
+      ? async (href: string): Promise<Blob | null> => loadImage(href).catch(() => null)
+      : undefined,
     getCover: async (): Promise<Blob | null> =>
       coverBlob ??
       (loadImage && firstImage && !metadata.coverImageUrl

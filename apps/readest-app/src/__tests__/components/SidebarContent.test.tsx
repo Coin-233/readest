@@ -46,6 +46,10 @@ vi.mock('@/app/reader/components/sidebar/BooknoteView', () => ({
   default: ({ type }: { type: string }) => <div>{type} content</div>,
 }));
 
+vi.mock('@/app/reader/components/sidebar/ImageView', () => ({
+  default: () => <div>images content</div>,
+}));
+
 vi.mock('@/app/reader/components/sidebar/ChatHistoryView', () => ({
   default: () => <div>history content</div>,
 }));
@@ -65,6 +69,9 @@ vi.mock('@/app/reader/components/sidebar/TabNavigation', () => ({
       </button>
       <button type='button' onClick={() => onTabChange('bookmarks')}>
         bookmarks tab
+      </button>
+      <button type='button' onClick={() => onTabChange('images')}>
+        images tab
       </button>
     </div>
   ),
@@ -140,5 +147,17 @@ describe('SidebarContent tab transitions', () => {
     act(() => vi.advanceTimersByTime(300));
     expect(h.setConfig).not.toHaveBeenCalled();
     expect(screen.getByText('bookmark content')).toBeTruthy();
+  });
+
+  test('switches to and persists the images tab', () => {
+    render(<SidebarContent bookDoc={{ toc: [] } as never} sideBarBookKey='book-1' />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'images tab' }));
+    act(() => vi.advanceTimersByTime(300));
+
+    expect(screen.getByText('images content')).toBeTruthy();
+    expect(h.setConfig).toHaveBeenCalledWith('book-1', {
+      viewSettings: { sideBarTab: 'images' },
+    });
   });
 });
