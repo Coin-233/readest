@@ -599,20 +599,19 @@ jobs:
           EOF
           )
 
-          # Clean up stale binaries from earlier nightly timestamps before uploading:
-          # - all 4 platforms built: recreate the rolling `nightly` pre-release.
-          # - subset of platforms built (including default android,windows,linux):
-          #   delete existing assets belonging to every platform being built so old
-          #   timestamped files don't pile up while keeping other platforms intact.
+          # Clean up stale binaries from earlier nightly timestamps in-place instead
+          # of deleting and recreating the release (avoids GitHub's transient 403/422
+          # race right after `gh release delete --cleanup-tag` and never leaves the
+          # repo without a `nightly` release if an error occurs).
           if gh release view nightly >/dev/null 2>&1; then
-            if [ "$all_four" = "true" ]; then
-              .github/scripts/retry.sh gh release delete nightly --cleanup-tag --yes
-            else
-              IFS=',' read -ra built_platforms <<< "$platforms"
-              existing_assets=$(gh release view nightly --json assets --jq '.assets[].name' || true)
-              while IFS= read -r asset_name; do
-                [ -z "$asset_name" ] && continue
-                should_delete="false"
+            IFS=',' read -ra built_platforms <<< "$platforms"
+            existing_assets=$(gh release view nightly --json assets --jq '.assets[].name' || true)
+            while IFS= read -r asset_name; do
+              [ -z "$asset_name" ] && continue
+              should_delete="false"
+              if [ "$all_four" = "true" ]; then
+                should_delete="true"
+              else
                 for p in "${built_platforms[@]}"; do
                   case "$p" in
                     android)
@@ -637,15 +636,13 @@ jobs:
                       ;;
                   esac
                 done
-                if [ "$should_delete" = "true" ]; then
-                  echo "Removing stale asset: ${asset_name}"
-                  .github/scripts/retry.sh gh release delete-asset nightly "$asset_name" --yes
-                fi
-              done <<< "$existing_assets"
-            fi
-          fi
+              fi
+              if [ "$should_delete" = "true" ]; then
+                echo "Removing stale asset: ${asset_name}"
+                .github/scripts/retry.sh gh release delete-asset nightly "$asset_name" --yes
+              fi
+            done <<< "$existing_assets"
 
-          if gh release view nightly >/dev/null 2>&1; then
             gh api "repos/${GH_REPO}/git/refs/tags/nightly" -X PATCH -f sha="$GITHUB_SHA" -F force=true >/dev/null 2>&1 || true
             .github/scripts/retry.sh gh release edit nightly \
               --title "Nightly (${version})" \
