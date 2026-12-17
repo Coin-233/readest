@@ -2,10 +2,12 @@
 #
 # Triggers:
 #   - Push a tag matching `v*` (e.g. `v0.12.26`) -> automatically creates the
-#     GitHub Release (if missing) and builds/uploads binaries for all platforms.
+#     GitHub Release (if missing) and builds/uploads binaries (Android, Windows,
+#     Linux by default; macOS disabled by default).
 #   - Publish a GitHub Release in the UI -> builds/uploads binaries to it.
-#   - Manual `workflow_dispatch` -> choose platforms (`all`, `android`, `windows`,
-#     `macos`, `linux`), optional tag name, and whether to also build plugins.
+#   - Manual `workflow_dispatch` -> toggle individual platforms (`build_android`,
+#     `build_windows`, `build_linux` default true; `build_macos` default false),
+#     optional tag name, and whether to also build plugins.
 #
 # Works with zero secrets configured:
 #   - Android falls back to an auto-generated signing keystore unless
@@ -27,17 +29,26 @@ on:
         description: 'Release tag name (leave empty to use v<package.json version>)'
         required: false
         type: string
-      platforms:
-        description: 'Platforms to build'
+      build_android:
+        description: 'Build Android (arm64 + armv7)'
         required: false
-        default: 'all'
-        type: choice
-        options:
-          - all
-          - android
-          - windows
-          - macos
-          - linux
+        default: true
+        type: boolean
+      build_windows:
+        description: 'Build Windows (x64 + arm64)'
+        required: false
+        default: true
+        type: boolean
+      build_linux:
+        description: 'Build Linux (x86_64 + aarch64)'
+        required: false
+        default: true
+        type: boolean
+      build_macos:
+        description: 'Build macOS (universal)'
+        required: false
+        default: false
+        type: boolean
       include_plugins:
         description: 'Also build KOReader / Calibre / CrossPoint / Browser Extension zips'
         required: false
@@ -73,7 +84,10 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           EVENT_RELEASE_TAG: ${{ github.event.release.tag_name }}
           INPUT_TAG: ${{ inputs.tag }}
-          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          INPUT_BUILD_ANDROID: ${{ inputs.build_android }}
+          INPUT_BUILD_WINDOWS: ${{ inputs.build_windows }}
+          INPUT_BUILD_LINUX: ${{ inputs.build_linux }}
+          INPUT_BUILD_MACOS: ${{ inputs.build_macos }}
           INPUT_PLUGINS: ${{ inputs.include_plugins }}
         run: |
           set -euo pipefail
@@ -100,8 +114,32 @@ jobs:
 
           .github/scripts/retry.sh gh release upload "$tag" apps/readest-app/release-notes.json --clobber
 
-          platforms="${INPUT_PLATFORMS:-all}"
-          include_plugins="${INPUT_PLUGINS:-false}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            build_android="${INPUT_BUILD_ANDROID:-true}"
+            build_windows="${INPUT_BUILD_WINDOWS:-true}"
+            build_linux="${INPUT_BUILD_LINUX:-true}"
+            build_macos="${INPUT_BUILD_MACOS:-false}"
+            include_plugins="${INPUT_PLUGINS:-false}"
+          else
+            build_android="true"
+            build_windows="true"
+            build_linux="true"
+            build_macos="false"
+            include_plugins="false"
+          fi
+
+          selected_list=()
+          [ "$build_android" = "true" ] && selected_list+=("android")
+          [ "$build_windows" = "true" ] && selected_list+=("windows")
+          [ "$build_linux" = "true" ] && selected_list+=("linux")
+          [ "$build_macos" = "true" ] && selected_list+=("macos")
+
+          if [ "${#selected_list[@]}" -eq 0 ]; then
+            echo "::error::At least one platform must be enabled to build."
+            exit 1
+          fi
+
+          platforms=$(IFS=,; echo "${selected_list[*]}")
 
           full_matrix='[
             {"os":"ubuntu-latest","release":"android","arch":"arm64","rust_target":"aarch64-linux-android","android_args":"-t aarch64"},
@@ -113,11 +151,7 @@ jobs:
             {"os":"windows-latest","release":"windows","arch":"aarch64","rust_target":"aarch64-pc-windows-msvc","args":"--target aarch64-pc-windows-msvc --bundles nsis"}
           ]'
 
-          if [ "$platforms" = "all" ]; then
-            selected=$(jq -c '.' <<< "$full_matrix")
-          else
-            selected=$(jq -c --arg p "$platforms" '[.[] | select(.release == $p)]' <<< "$full_matrix")
-          fi
+          selected=$(jq -c --arg p "$platforms" '($p | split(",")) as $wanted | [.[] | select(.release as $r | $wanted | index($r))]' <<< "$full_matrix")
 
           echo "release_tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "release_version=${version}" >> "$GITHUB_OUTPUT"
@@ -535,6 +569,10 @@ jobs:
 
           tag="${{ needs.prepare-release.outputs.release_tag }}"
           version="${{ needs.prepare-release.outputs.release_version }}"
+          # Preserve existing platforms in latest.json when manually building an additional platform later.
+          if gh release download "$tag" -p 'latest.json' -O ./existing-latest.json --clobber >/dev/null 2>&1; then
+            merged=$(jq -s '(.[0].platforms // {}) * (.[1] // {})' ./existing-latest.json <(echo "$merged"))
+          fi
           jq -n \
             --arg version "$version" \
             --argjson platforms "$merged" \

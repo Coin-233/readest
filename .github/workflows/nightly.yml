@@ -3,9 +3,10 @@
 # Triggers:
 #   - Automatic: daily at 22:00 UTC (06:00 UTC+8). Automatically skips building
 #     when HEAD has not changed since the previous `nightly` pre-release.
-#   - Manual (`workflow_dispatch`): choose platforms (`all`, `android`,
-#     `windows`, `macos`, `linux`), whether to publish/update the rolling
-#     `nightly` GitHub Pre-release, and whether to force a rebuild.
+#   - Manual (`workflow_dispatch`): toggle individual platforms (`build_android`,
+#     `build_windows`, `build_linux` default true; `build_macos` default false),
+#     whether to publish/update the rolling `nightly` GitHub Pre-release, and
+#     whether to force a rebuild.
 #
 # Outputs:
 #   - GitHub Actions workflow artifacts (kept for 7 days) for every built leg.
@@ -19,17 +20,26 @@ on:
     - cron: '0 22 * * *' # 22:00 UTC = 06:00 UTC+8
   workflow_dispatch:
     inputs:
-      platforms:
-        description: 'Platforms to build'
+      build_android:
+        description: 'Build Android (arm64 + armv7)'
         required: false
-        default: 'all'
-        type: choice
-        options:
-          - all
-          - android
-          - windows
-          - macos
-          - linux
+        default: true
+        type: boolean
+      build_windows:
+        description: 'Build Windows (x64 + arm64)'
+        required: false
+        default: true
+        type: boolean
+      build_linux:
+        description: 'Build Linux (x86_64 + aarch64)'
+        required: false
+        default: true
+        type: boolean
+      build_macos:
+        description: 'Build macOS (universal)'
+        required: false
+        default: false
+        type: boolean
       publish_release:
         description: 'Update rolling `nightly` GitHub Pre-release'
         required: false
@@ -68,7 +78,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
-          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          INPUT_BUILD_ANDROID: ${{ inputs.build_android }}
+          INPUT_BUILD_WINDOWS: ${{ inputs.build_windows }}
+          INPUT_BUILD_LINUX: ${{ inputs.build_linux }}
+          INPUT_BUILD_MACOS: ${{ inputs.build_macos }}
           INPUT_PUBLISH: ${{ inputs.publish_release }}
           INPUT_FORCE: ${{ inputs.force }}
         run: |
@@ -89,12 +102,32 @@ jobs:
           stamp=$(TZ=Asia/Shanghai date +%Y%m%d%H)
           nightly_version="${base}-${stamp}"
 
-          platforms="${INPUT_PLATFORMS:-all}"
-          if [ "$EVENT_NAME" = "schedule" ]; then
-            publish_release="true"
-          else
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            build_android="${INPUT_BUILD_ANDROID:-true}"
+            build_windows="${INPUT_BUILD_WINDOWS:-true}"
+            build_linux="${INPUT_BUILD_LINUX:-true}"
+            build_macos="${INPUT_BUILD_MACOS:-false}"
             publish_release="${INPUT_PUBLISH:-true}"
+          else
+            build_android="true"
+            build_windows="true"
+            build_linux="true"
+            build_macos="false"
+            publish_release="true"
           fi
+
+          selected_list=()
+          [ "$build_android" = "true" ] && selected_list+=("android")
+          [ "$build_windows" = "true" ] && selected_list+=("windows")
+          [ "$build_linux" = "true" ] && selected_list+=("linux")
+          [ "$build_macos" = "true" ] && selected_list+=("macos")
+
+          if [ "${#selected_list[@]}" -eq 0 ]; then
+            echo "::error::At least one platform must be enabled to build."
+            exit 1
+          fi
+
+          platforms=$(IFS=,; echo "${selected_list[*]}")
 
           full_matrix='[
             {"os":"ubuntu-latest","release":"android","arch":"arm64","rust_target":"aarch64-linux-android","android_args":"-t aarch64"},
@@ -106,11 +139,7 @@ jobs:
             {"os":"windows-latest","release":"windows","arch":"aarch64","rust_target":"aarch64-pc-windows-msvc","args":"--target aarch64-pc-windows-msvc --bundles nsis"}
           ]'
 
-          if [ "$platforms" = "all" ]; then
-            selected=$(jq -c '.' <<< "$full_matrix")
-          else
-            selected=$(jq -c --arg p "$platforms" '[.[] | select(.release == $p)]' <<< "$full_matrix")
-          fi
+          selected=$(jq -c --arg p "$platforms" '($p | split(",")) as $wanted | [.[] | select(.release as $r | $wanted | index($r))]' <<< "$full_matrix")
 
           echo "should_build=${should_build}" >> "$GITHUB_OUTPUT"
           echo "nightly_version=${nightly_version}" >> "$GITHUB_OUTPUT"
@@ -536,14 +565,19 @@ jobs:
           fi
 
           # Assemble latest.json if signed updater fragments exist.
-          # For single-platform rebuilds, merge into the existing nightly latest.json
-          # so other platforms' updater entries are preserved.
+          # When only a subset of platforms was built, merge into the existing
+          # nightly latest.json so untouched platforms' updater entries are preserved.
+          all_four="false"
+          if [ "$platforms" = "android,windows,linux,macos" ]; then
+            all_four="true"
+          fi
+
           frag_files=(./frags/*.json)
           if [ "${#frag_files[@]}" -gt 0 ]; then
             merged=$(jq -s 'map(.platforms) | add // {}' "${frag_files[@]}")
             if [ "$(jq 'length' <<< "$merged")" -gt 0 ]; then
-              if [ "$platforms" != "all" ] && gh release view nightly >/dev/null 2>&1; then
-                if gh release download nightly -p 'latest.json' -O ./existing-latest.json >/dev/null 2>&1; then
+              if [ "$all_four" != "true" ] && gh release view nightly >/dev/null 2>&1; then
+                if gh release download nightly -p 'latest.json' -O ./existing-latest.json --clobber >/dev/null 2>&1; then
                   merged=$(jq -s '(.[0].platforms // {}) * (.[1] // {})' ./existing-latest.json <(echo "$merged"))
                 fi
               fi
@@ -566,42 +600,45 @@ jobs:
           )
 
           # Clean up stale binaries from earlier nightly timestamps before uploading:
-          # - `all`: recreate the rolling `nightly` pre-release so all old assets are removed
-          #   and the `nightly` tag moves to the latest commit.
-          # - single platform: delete existing assets belonging to that platform so old
+          # - all 4 platforms built: recreate the rolling `nightly` pre-release.
+          # - subset of platforms built (including default android,windows,linux):
+          #   delete existing assets belonging to every platform being built so old
           #   timestamped files don't pile up while keeping other platforms intact.
           if gh release view nightly >/dev/null 2>&1; then
-            if [ "$platforms" = "all" ]; then
+            if [ "$all_four" = "true" ]; then
               .github/scripts/retry.sh gh release delete nightly --cleanup-tag --yes
             else
+              IFS=',' read -ra built_platforms <<< "$platforms"
               existing_assets=$(gh release view nightly --json assets --jq '.assets[].name' || true)
               while IFS= read -r asset_name; do
                 [ -z "$asset_name" ] && continue
                 should_delete="false"
-                case "$platforms" in
-                  android)
-                    case "$asset_name" in
-                      *.apk|*.apk.sig) should_delete="true" ;;
-                    esac
-                    ;;
-                  windows)
-                    case "$asset_name" in
-                      *.exe|*.exe.sig) should_delete="true" ;;
-                    esac
-                    ;;
-                  macos)
-                    case "$asset_name" in
-                      *.dmg|*.dmg.sig|*.app.tar.gz|*.app.tar.gz.sig) should_delete="true" ;;
-                    esac
-                    ;;
-                  linux)
-                    case "$asset_name" in
-                      *.AppImage|*.AppImage.sig|*.deb|*.deb.sig|*.rpm|*.rpm.sig) should_delete="true" ;;
-                    esac
-                    ;;
-                esac
+                for p in "${built_platforms[@]}"; do
+                  case "$p" in
+                    android)
+                      case "$asset_name" in
+                        *.apk|*.apk.sig) should_delete="true" ;;
+                      esac
+                      ;;
+                    windows)
+                      case "$asset_name" in
+                        *.exe|*.exe.sig) should_delete="true" ;;
+                      esac
+                      ;;
+                    macos)
+                      case "$asset_name" in
+                        *.dmg|*.dmg.sig|*.app.tar.gz|*.app.tar.gz.sig) should_delete="true" ;;
+                      esac
+                      ;;
+                    linux)
+                      case "$asset_name" in
+                        *.AppImage|*.AppImage.sig|*.deb|*.deb.sig|*.rpm|*.rpm.sig) should_delete="true" ;;
+                      esac
+                      ;;
+                  esac
+                done
                 if [ "$should_delete" = "true" ]; then
-                  echo "Removing stale ${platforms} asset: ${asset_name}"
+                  echo "Removing stale asset: ${asset_name}"
                   .github/scripts/retry.sh gh release delete-asset nightly "$asset_name" --yes
                 fi
               done <<< "$existing_assets"
