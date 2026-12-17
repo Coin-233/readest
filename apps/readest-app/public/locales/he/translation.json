@@ -3273,5 +3273,9 @@
   "Readest only accesses the files it creates in your Dropbox.": "Readest ניגש רק לקבצים שהוא יוצר ב-Dropbox שלך.",
   "Dropbox": "Dropbox",
   "Sync your library, reading progress, and highlights with your Dropbox.": "סנכרן את הספרייה, התקדמות הקריאה וההדגשות שלך עם Dropbox שלך.",
-  "Sync with Dropbox": "סנכרון עם Dropbox"
+  "Sync with Dropbox": "סנכרון עם Dropbox",
+  "Failed to disconnect": "הניתוק נכשל",
+  "Only on this device": "רק במכשיר זה",
+  "Only in the cloud": "רק בענן",
+  "Hardcover has no reading progress for this book.": "ב-Hardcover אין התקדמות קריאה עבור ספר זה."
 }

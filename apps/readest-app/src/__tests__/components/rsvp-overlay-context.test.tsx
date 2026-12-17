@@ -18,6 +18,18 @@ vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => (s: string) => s,
 }));
 
+const { mockEnv, setSelectionSuppressed } = vi.hoisted(() => ({
+  mockEnv: { appService: { isAndroidApp: false } },
+  setSelectionSuppressed: vi.fn(() => Promise.resolve()),
+}));
+
+vi.mock('@/context/EnvContext', () => ({ useEnv: () => mockEnv }));
+
+vi.mock('@/utils/bridge', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/bridge')>()),
+  setSelectionSuppressed,
+}));
+
 vi.mock('@/store/themeStore', () => ({
   useThemeStore: () => ({
     themeCode: { primary: '#000', bg: '#fff', fg: '#111' },
@@ -325,6 +337,19 @@ describe('RSVPOverlay — progress bar drag on mobile', () => {
     expect(controller.decreaseSpeed).not.toHaveBeenCalled();
   });
 
+  // The Context toggle sits between the header and the footer (#8879).
+  test('tapping the Context toggle does not toggle playback', () => {
+    const state = buildState({
+      words: [{ text: 'a', orpIndex: 0, pauseMultiplier: 1 }],
+      currentIndex: 0,
+    });
+    const { container, controller } = renderOverlay(state);
+    const toggle = container.querySelector('[aria-label="Hide context"]') as HTMLElement;
+    fireEvent.touchStart(toggle, { touches: [{ clientX: 512, clientY: 100 }] });
+    fireEvent.touchEnd(toggle, { changedTouches: [{ clientX: 512, clientY: 100 }] });
+    expect(controller.togglePlayPause).not.toHaveBeenCalled();
+  });
+
   test('progress bar uses touch-action: none so pointer capture survives on mobile', () => {
     const state = buildState({
       words: [{ text: 'a', orpIndex: 0, pauseMultiplier: 1 }],
@@ -623,12 +648,137 @@ describe('RSVPOverlay — dictionary lookup (#4475)', () => {
     expect(container.querySelector('[data-testid="rsvp-dict-popup"]')).toBeNull();
   });
 
+  // Android sends no touchend once a long press has selected a word: the page
+  // gets touchcancel. The selection alone must bring up Look up.
+  test('a selection made without a touchend reveals Look up', () => {
+    const { container } = renderOverlay(wordsState());
+    const panel = container.querySelector('[data-testid="rsvp-context-panel"]') as HTMLElement;
+    mockSelection('serendipity', panel);
+    fireEvent(document, new Event('selectionchange'));
+    expect(container.querySelector('[aria-label="Look up"]')).not.toBeNull();
+  });
+
+  // A tap outside the panel (Play, the transport, Hide context) collapses the
+  // selection without a touchend in the panel: the pill goes with it, and the
+  // panel follows playback again.
+  test('Look up goes when the selection leaves the panel', () => {
+    const { container } = renderOverlay(wordsState());
+    const panel = container.querySelector('[data-testid="rsvp-context-panel"]') as HTMLElement;
+    mockSelection('serendipity', panel);
+    fireEvent(document, new Event('selectionchange'));
+    expect(container.querySelector('[aria-label="Look up"]')).not.toBeNull();
+    mockSelection('', null);
+    fireEvent(document, new Event('selectionchange'));
+    expect(container.querySelector('[aria-label="Look up"]')).toBeNull();
+  });
+
+  // Hiding the context removes the selected text without a selectionchange.
+  test('Hide context takes the pill and the Android menu suppression with it', () => {
+    mockEnv.appService.isAndroidApp = true;
+    try {
+      const { container } = renderOverlay(wordsState());
+      const panel = container.querySelector('[data-testid="rsvp-context-panel"]') as HTMLElement;
+      mockSelection('serendipity', panel);
+      fireEvent(document, new Event('selectionchange'));
+      expect(container.querySelector('[aria-label="Look up"]')).not.toBeNull();
+      fireEvent.click(container.querySelector('[aria-label="Hide context"]') as HTMLElement);
+      expect(container.querySelector('[aria-label="Look up"]')).toBeNull();
+      expect(setSelectionSuppressed).toHaveBeenLastCalledWith({
+        target: 'menu',
+        suppressed: false,
+      });
+    } finally {
+      mockEnv.appService.isAndroidApp = false;
+      setSelectionSuppressed.mockClear();
+      localStorage.clear();
+    }
+  });
+
+  test('pressing Look up keeps the selection, so the tap reaches it', () => {
+    const { container } = renderOverlay(wordsState());
+    const panel = container.querySelector('[data-testid="rsvp-context-panel"]') as HTMLElement;
+    mockSelection('serendipity', panel);
+    fireEvent(document, new Event('selectionchange'));
+    const pill = container.querySelector('[aria-label="Look up"]') as HTMLElement;
+    // fireEvent returns false when the default (collapsing the selection) is prevented.
+    expect(fireEvent.mouseDown(pill)).toBe(false);
+    fireEvent.click(pill);
+    const popup = container.querySelector('[data-testid="rsvp-dict-popup"]');
+    expect(popup?.getAttribute('data-word')).toBe('serendipity');
+  });
+
+  test("keeps Android's selection menu off a context selection, and only then", () => {
+    mockEnv.appService.isAndroidApp = true;
+    try {
+      const { container, unmount } = renderOverlay(wordsState());
+      const panel = container.querySelector('[data-testid="rsvp-context-panel"]') as HTMLElement;
+      mockSelection('serendipity', panel);
+      fireEvent(document, new Event('selectionchange'));
+      expect(setSelectionSuppressed).toHaveBeenLastCalledWith({ target: 'menu', suppressed: true });
+      mockSelection('', null);
+      fireEvent(document, new Event('selectionchange'));
+      expect(setSelectionSuppressed).toHaveBeenLastCalledWith({
+        target: 'menu',
+        suppressed: false,
+      });
+      mockSelection('serendipity', panel);
+      fireEvent(document, new Event('selectionchange'));
+      unmount();
+      expect(setSelectionSuppressed).toHaveBeenLastCalledWith({
+        target: 'menu',
+        suppressed: false,
+      });
+    } finally {
+      mockEnv.appService.isAndroidApp = false;
+      setSelectionSuppressed.mockClear();
+    }
+  });
+
   test('an active selection suppresses word-click seeking', () => {
     const { container, controller } = renderOverlay(wordsState());
     const panel = container.querySelector('[data-testid="rsvp-context-panel"]') as HTMLElement;
     mockSelection('w3 w4', panel);
     fireEvent.click(container.querySelector('[data-rsvp-word-index="3"]') as HTMLElement);
     expect(controller.seekToIndex).not.toHaveBeenCalled();
+  });
+
+  // The lookup UI renders inside the overlay, so React hands its touches to the
+  // overlay's tap zones too (#8879).
+  const tap = (el: Element, clientX: number) => {
+    fireEvent.touchStart(el, { touches: [{ clientX, clientY: 300 }] });
+    fireEvent.touchEnd(el, { changedTouches: [{ clientX, clientY: 300 }] });
+  };
+
+  test('a tap that closes the dictionary sheet leaves playback alone (#8879)', () => {
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(420);
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(720);
+    const { container, controller } = renderOverlay(wordsState());
+    const panel = container.querySelector('[data-testid="rsvp-context-panel"]') as HTMLElement;
+    mockSelection('serendipity', panel);
+    fireEvent.mouseUp(panel);
+    fireEvent.click(container.querySelector('[aria-label="Look up"]') as HTMLElement);
+    tap(container.querySelector('[data-testid="rsvp-dict-sheet"]')!, 210);
+    expect(controller.togglePlayPause).not.toHaveBeenCalled();
+  });
+
+  test('a tap that closes the dictionary popup leaves playback alone (#8879)', () => {
+    const { container, controller } = renderOverlay(wordsState());
+    const panel = container.querySelector('[data-testid="rsvp-context-panel"]') as HTMLElement;
+    mockSelection('serendipity', panel);
+    fireEvent.mouseUp(panel);
+    fireEvent.click(container.querySelector('[aria-label="Look up"]') as HTMLElement);
+    tap(container.querySelector('.overlay')!, 512);
+    tap(container.querySelector('[data-testid="rsvp-dict-popup"]')!, 512);
+    expect(controller.togglePlayPause).not.toHaveBeenCalled();
+  });
+
+  test('tapping Look up near the edge does not skip words (#8879)', () => {
+    const { container, controller } = renderOverlay(wordsState());
+    const panel = container.querySelector('[data-testid="rsvp-context-panel"]') as HTMLElement;
+    mockSelection('serendipity', panel);
+    fireEvent(document, new Event('selectionchange'));
+    tap(container.querySelector('[aria-label="Look up"]')!, 40);
+    expect(controller.skipBackward).not.toHaveBeenCalled();
   });
 });
 

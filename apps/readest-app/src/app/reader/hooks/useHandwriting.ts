@@ -83,6 +83,8 @@ export function useHandwriting(bookKey: string) {
   const inkSignatureRef = useRef('');
   const serviceRef = useRef<HandwritingService | null>(null);
   const [cellEl, setCellEl] = useState<HTMLDivElement | null>(null);
+  const cellElRef = useRef(cellEl);
+  cellElRef.current = cellEl;
   const [cellRect, setCellRect] = useState<PageRect>(EMPTY_RECT);
   const [pageRect, setPageRect] = useState<PageRect>(EMPTY_RECT);
   const [editorVersion, setEditorVersion] = useState(0);
@@ -124,11 +126,6 @@ export function useHandwriting(bookKey: string) {
       : isFixedLayout
         ? fixedPageKey(sectionIndex)
         : sectionPageKey(sectionIndex);
-
-  const needsAnchoringRef = useRef(needsAnchoring);
-  useEffect(() => {
-    needsAnchoringRef.current = needsAnchoring;
-  }, [needsAnchoring]);
 
   const visible = !!pageKey;
   const editable = visible;
@@ -208,14 +205,14 @@ export function useHandwriting(bookKey: string) {
   // fixed-layout frames resizing (zoom), and the live transform a pinch
   // applies before the zoom commits, so ink tracks the page frame by frame.
   useEffect(() => {
-    if (!cellEl) return;
+    if (!cellEl || !needsAnchoring) return;
     let frameRequest = 0;
     const update = () => {
       if (frameRequest) return;
       frameRequest = requestAnimationFrame(() => {
         frameRequest = 0;
         measure();
-        if (needsAnchoringRef.current) setLayoutTick((n) => n + 1);
+        setLayoutTick((n) => n + 1);
       });
     };
     measure();
@@ -243,7 +240,7 @@ export function useHandwriting(bookKey: string) {
       mo.disconnect();
       renderer?.removeEventListener('scroll', update);
     };
-  }, [cellEl, measure, isFixedLayout, getView, bookKey, location, sectionIndex]);
+  }, [cellEl, measure, isFixedLayout, getView, bookKey, location, sectionIndex, needsAnchoring]);
 
   /**
    * Every loaded page or section shows its ink, placed from its own frame or
@@ -324,6 +321,11 @@ export function useHandwriting(bookKey: string) {
         widthFraction: penWidth,
       });
       serviceRef.current.onNeedsRender(() => forceRender((n) => n + 1));
+      serviceRef.current.setObstructions(() =>
+        [...(cellElRef.current?.parentElement?.querySelectorAll('[data-ink-exclude]') ?? [])].map(
+          (el) => toRect(el.getBoundingClientRect()),
+        ),
+      );
     } else {
       serviceRef.current.setPage(pageKey);
       serviceRef.current.updateRect(pageRect);
@@ -440,6 +442,8 @@ export function useHandwriting(bookKey: string) {
     serviceRef.current?.setEraseMode(erasing);
   }, [erasing]);
 
+  const refreshObstructions = useCallback(() => serviceRef.current?.refreshObstructions(), []);
+
   /** Persist the tool choice globally, matching how highlight colors persist. */
   const saveReadSettings = useCallback(
     (changes: Partial<ReadSettings>) =>
@@ -482,6 +486,7 @@ export function useHandwriting(bookKey: string) {
     containerRef: setCellEl,
     attach,
     detach,
+    refreshObstructions,
     hitTest,
     turnPage,
     visible,

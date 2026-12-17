@@ -1,3 +1,4 @@
+import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
 import { Book, BooksGroup, ReadingStatus } from '@/types/book';
 import {
   LibraryGroupByType,
@@ -22,7 +23,7 @@ import { code6392to6391, normalizedLangCode } from '@/utils/lang';
 import { md5Fingerprint } from '@/utils/md5';
 import type { TranslationFunc } from '@/hooks/useTranslation';
 import { getUserLang, stubTranslation as _ } from '@/utils/misc';
-import { SIZE_PER_LOC, SIZE_PER_TIME_UNIT } from '@/services/constants';
+import { SHOW_UNREAD_STATUS_BADGE, SIZE_PER_LOC, SIZE_PER_TIME_UNIT } from '@/services/constants';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
 import { isAbsOfflineCapable, isAudiobook } from '@/utils/audiobook';
 
@@ -280,7 +281,8 @@ export const selectAbsOfflineBooks = (
  * copy to download again.
  */
 export const canRemoveFromDeviceOnly = (book: Book): boolean =>
-  (!!book.downloadedAt && !!book.uploadedAt) || !!book.absDownloadedAt;
+  (!!book.downloadedAt && (!!book.uploadedAt || isBookOrbitSyncedBook(book))) ||
+  !!book.absDownloadedAt;
 
 // Calibre custom column names and values, flattened for searching (#4811).
 const getCalibreColumnsText = (item: Book) =>
@@ -464,6 +466,19 @@ export const getProgressPercentage = (book: Book): number | null => {
   if (book.progress[1] === 1) return 100;
   const percentage = Math.round((book.progress[0] / book.progress[1]) * 100);
   return Math.max(0, Math.min(100, percentage));
+};
+
+/**
+ * Whether ReadingProgress shows anything for a book: a page count, the
+ * Finished or On hold badge, the Unread badge when it is on, or a progress
+ * percentage. Follows the same branches as ReadingProgress.
+ */
+export const showsReadingProgress = (book: Book, pageCount?: number): boolean => {
+  if (pageCount) return true;
+  if (book.readingStatus === 'finished' || book.readingStatus === 'abandoned') return true;
+  if (book.readingStatus === 'unread') return SHOW_UNREAD_STATUS_BADGE;
+  const percentage = getProgressPercentage(book);
+  return percentage !== null && !Number.isNaN(percentage);
 };
 
 export const getTimeRemainingMinutes = (
@@ -1403,7 +1418,8 @@ export const getBookContextMenuItemIds = (
   // share dialog uploads before it can hand out a link (issue #5307).
   if (!isFeedBook(book)) {
     if (book.uploadedAt && !book.downloadedAt) ids.push('download');
-    if (!book.uploadedAt && book.downloadedAt) ids.push('upload');
+    // A BookOrbit book stays out of cloud storage: the server holds the file.
+    if (!book.uploadedAt && book.downloadedAt && !isBookOrbitSyncedBook(book)) ids.push('upload');
     // Share is offered for any local-or-uploaded book; the dialog uploads first
     // if the book hasn't been pushed yet.
     if (book.downloadedAt || book.uploadedAt) ids.push('share');
