@@ -52,6 +52,18 @@ const COMMIT_ZOOM_DELAY_MS = 100;
 // detail on any book illustration, while a huge scan can't balloon the layer
 // backing store and OOM the iOS WebContent process (cf. #5118).
 const MAX_COMMIT_RASTER_DIM = 4096;
+const SWIPE_LOCK_PX = 10;
+const SWIPE_X_MIN_PX = 50;
+const SWIPE_X_FLICK_PX = 25;
+const SWIPE_X_FLICK_VELOCITY = 0.35; // px/ms
+const SWIPE_Y_DISMISS_PX = 100;
+const SWIPE_Y_FLICK_PX = 40;
+const SWIPE_Y_FLICK_VELOCITY = 0.45; // px/ms
+const DOUBLE_TAP_DELAY_MS = 300;
+const DOUBLE_TAP_MAX_DIST_PX = 30;
+const CLICK_SUPPRESS_AFTER_GESTURE_MS = 300;
+
+type TouchGestureMode = 'none' | 'pending' | 'swipe-x' | 'swipe-y' | 'pan' | 'pinch';
 
 const ImageViewer: React.FC<ImageViewerProps> = ({
   src,
@@ -91,6 +103,7 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
   const [fitSize, setFitSize] = useState<{ width: number; height: number } | null>(null);
   const [renderScale, setRenderScale] = useState(1);
   const [position, setPosition] = useState({ x: 0, y: 0 });
+  const [swipeOffset, setSwipeOffset] = useState({ x: 0, y: 0 });
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isWheelZooming, setIsWheelZooming] = useState(false);
@@ -99,9 +112,33 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
   // never times out on its own, so tapping the image is what gets it off the
   // image (#5232, #6154).
   const [showChrome, setShowChrome] = useState(true);
-  const lastTouchDistance = useRef<number>(0);
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  const positionRef = useRef(position);
+  positionRef.current = position;
   const dragStart = useRef({ x: 0, y: 0 });
   const wasDragging = useRef(false);
+  const lastGestureEndTimeRef = useRef(0);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const touchGestureRef = useRef<{
+    mode: TouchGestureMode;
+    startX: number;
+    startY: number;
+    startTime: number;
+    pinchStartDistance: number;
+    pinchStartScale: number;
+    pinchStartPos: { x: number; y: number };
+    pinchStartMid: { x: number; y: number };
+  }>({
+    mode: 'none',
+    startX: 0,
+    startY: 0,
+    startTime: 0,
+    pinchStartDistance: 0,
+    pinchStartScale: 1,
+    pinchStartPos: { x: 0, y: 0 },
+    pinchStartMid: { x: 0, y: 0 },
+  });
   const containerRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const zoomLabelTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -138,8 +175,14 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
   useEffect(() => mountDarkMonochromeFilter(document, themeCode.fg), [themeCode.fg]);
 
   // A cached image can already be decoded before the load event would fire, and
-  // rotating the device or resizing the window changes the fit size.
+  // rotating the device or resizing the window changes the fit size. Reset zoom
+  // and pan when switching to another image so the next image opens cleanly.
   useEffect(() => {
+    setScale(1);
+    scaleRef.current = 1;
+    setPosition({ x: 0, y: 0 });
+    positionRef.current = { x: 0, y: 0 };
+    setSwipeOffset({ x: 0, y: 0 });
     setPixelPerfectScale(null);
     setFitSize(null);
     setRenderScale(1);
@@ -392,106 +435,337 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     };
   }, [isDragging]);
 
+  const clampPosition = useCallback(
+    (pos: { x: number; y: number }, targetScale: number) => {
+      if (targetScale <= 1) return { x: 0, y: 0 };
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!fitSize || !rect?.width || !rect.height) return pos;
+      const maxX = Math.max(0, (fitSize.width * targetScale - rect.width) / 2);
+      const maxY = Math.max(0, (fitSize.height * targetScale - rect.height) / 2);
+      return {
+        x: Math.min(maxX, Math.max(-maxX, pos.x)),
+        y: Math.min(maxY, Math.max(-maxY, pos.y)),
+      };
+    },
+    [fitSize],
+  );
+
+  const toggleDoubleTapZoom = (clientX: number, clientY: number) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+
+    if (scaleRef.current <= 1) {
+      const anchorX = clientX - rect.left - rect.width / 2;
+      const anchorY = clientY - rect.top - rect.height / 2;
+      const newScale = doubleClickScale;
+      const nextPos = clampPosition(
+        getZoomedOffset(anchorX, anchorY, scaleRef.current, newScale, positionRef.current),
+        newScale,
+      );
+      positionRef.current = nextPos;
+      scaleRef.current = newScale;
+      setPosition(nextPos);
+      setScale(newScale);
+      hideZoomLabelAfterDelay();
+    } else {
+      handleReset();
+    }
+  };
+
+  const isTouchOnInteractiveChrome = (target: EventTarget | null): boolean =>
+    target instanceof Element &&
+    !!target.closest('button, .image-caption, [role="menu"], [data-testid="zoom-controls"]');
+
+  const initPinchGesture = (touches: React.TouchList) => {
+    const touch1 = touches[0];
+    const touch2 = touches[1];
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!touch1 || !touch2 || !rect) return;
+    const distance = Math.hypot(touch1.clientX - touch2.clientX, touch1.clientY - touch2.clientY);
+    if (distance <= 0) return;
+
+    const midX = (touch1.clientX + touch2.clientX) / 2 - rect.left - rect.width / 2;
+    const midY = (touch1.clientY + touch2.clientY) / 2 - rect.top - rect.height / 2;
+    touchGestureRef.current = {
+      mode: 'pinch',
+      startX: midX,
+      startY: midY,
+      startTime: Date.now(),
+      pinchStartDistance: distance,
+      pinchStartScale: scaleRef.current,
+      pinchStartPos: { ...positionRef.current },
+      pinchStartMid: { x: midX, y: midY },
+    };
+    setSwipeOffset({ x: 0, y: 0 });
+    setIsDragging(true);
+    wasDragging.current = true;
+    hideZoomLabelAfterDelay();
+  };
+
   const onTouchStart = (e: React.TouchEvent) => {
+    if (isTouchOnInteractiveChrome(e.target)) return;
     const touches = e.touches;
 
-    if (touches.length === 1 && scale > 1) {
-      // Pan Start
-      setIsDragging(true);
-      wasDragging.current = false;
+    if (touches.length === 2) {
+      initPinchGesture(touches);
+      return;
+    }
+
+    if (touches.length === 1) {
       const touch = touches[0];
       if (!touch) return;
-      dragStart.current = {
-        x: touch.clientX - position.x,
-        y: touch.clientY - position.y,
-      };
-    } else if (touches.length === 2) {
-      // Pinch Start
-      setIsDragging(true);
       wasDragging.current = false;
-      const touch1 = touches[0];
-      const touch2 = touches[1];
-      if (!touch1 || !touch2) return;
-      lastTouchDistance.current = Math.hypot(
-        touch1.clientX - touch2.clientX,
-        touch1.clientY - touch2.clientY,
-      );
-      hideZoomLabelAfterDelay();
+
+      if (scaleRef.current > 1) {
+        touchGestureRef.current.mode = 'pan';
+        touchGestureRef.current.startX = touch.clientX;
+        touchGestureRef.current.startY = touch.clientY;
+        touchGestureRef.current.startTime = Date.now();
+        dragStart.current = {
+          x: touch.clientX - positionRef.current.x,
+          y: touch.clientY - positionRef.current.y,
+        };
+        setIsDragging(true);
+      } else {
+        touchGestureRef.current.mode = 'pending';
+        touchGestureRef.current.startX = touch.clientX;
+        touchGestureRef.current.startY = touch.clientY;
+        touchGestureRef.current.startTime = Date.now();
+      }
     }
   };
 
   const onTouchMove = (e: React.TouchEvent) => {
     const touches = e.touches;
+    const gesture = touchGestureRef.current;
 
-    if (touches.length === 1 && scale > 1 && isDragging) {
-      // Pan
-      wasDragging.current = true;
-      const touch = touches[0];
-      if (!touch) return;
-
-      requestAnimationFrame(() => {
-        const newX = touch.clientX - dragStart.current.x;
-        const newY = touch.clientY - dragStart.current.y;
-
-        setPosition({ x: newX, y: newY });
-      });
-    } else if (touches.length === 2) {
-      // Pinch
-      wasDragging.current = true;
+    if (touches.length === 2) {
+      if (gesture.mode !== 'pinch' || gesture.pinchStartDistance <= 0) {
+        initPinchGesture(touches);
+        return;
+      }
       const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-
       const touch1 = touches[0];
       const touch2 = touches[1];
-      if (!touch1 || !touch2) return;
+      if (!rect || !touch1 || !touch2) return;
+
       const currentDistance = Math.hypot(
         touch1.clientX - touch2.clientX,
         touch1.clientY - touch2.clientY,
       );
-      const distanceChange = currentDistance / lastTouchDistance.current;
+      if (currentDistance <= 0) return;
 
-      requestAnimationFrame(() => {
-        const newScale = Math.min(Math.max(scale * distanceChange, MIN_SCALE), maxScale);
+      const newScale = Math.min(
+        Math.max(
+          gesture.pinchStartScale * (currentDistance / gesture.pinchStartDistance),
+          MIN_SCALE,
+        ),
+        maxScale,
+      );
 
-        if (newScale <= 1) {
-          setPosition({ x: 0, y: 0 });
-          setScale(newScale);
-          hideZoomLabelAfterDelay();
-          return;
-        }
+      const midX = (touch1.clientX + touch2.clientX) / 2 - rect.left - rect.width / 2;
+      const midY = (touch1.clientY + touch2.clientY) / 2 - rect.top - rect.height / 2;
 
-        // Touch position relative to the container element
-        const touchX = (touch1.clientX + touch2.clientX) / 2 - rect.left - rect.width / 2;
-        const touchY = (touch1.clientY + touch2.clientY) / 2 - rect.top - rect.height / 2;
-
-        setPosition((prevPos) => {
-          return getZoomedOffset(touchX, touchY, scale, newScale, prevPos);
-        });
-
+      if (newScale <= 1) {
+        positionRef.current = { x: 0, y: 0 };
+        scaleRef.current = newScale;
+        setPosition({ x: 0, y: 0 });
         setScale(newScale);
-
-        lastTouchDistance.current = currentDistance;
         hideZoomLabelAfterDelay();
-      });
+        return;
+      }
+
+      const anchored = getZoomedOffset(
+        gesture.pinchStartMid.x,
+        gesture.pinchStartMid.y,
+        gesture.pinchStartScale,
+        newScale,
+        gesture.pinchStartPos,
+      );
+      const nextPos = clampPosition(
+        {
+          x: anchored.x + (midX - gesture.pinchStartMid.x),
+          y: anchored.y + (midY - gesture.pinchStartMid.y),
+        },
+        newScale,
+      );
+      positionRef.current = nextPos;
+      scaleRef.current = newScale;
+      setPosition(nextPos);
+      setScale(newScale);
+      hideZoomLabelAfterDelay();
+      return;
     }
+
+    if (touches.length !== 1) return;
+    const touch = touches[0];
+    if (!touch) return;
+
+    if (gesture.mode === 'pan' && scaleRef.current > 1) {
+      const dx = touch.clientX - gesture.startX;
+      const dy = touch.clientY - gesture.startY;
+      if (Math.hypot(dx, dy) > 4) {
+        wasDragging.current = true;
+      }
+      const nextPos = clampPosition(
+        {
+          x: touch.clientX - dragStart.current.x,
+          y: touch.clientY - dragStart.current.y,
+        },
+        scaleRef.current,
+      );
+      positionRef.current = nextPos;
+      setPosition(nextPos);
+      return;
+    }
+
+    const dx = touch.clientX - gesture.startX;
+    const dy = touch.clientY - gesture.startY;
+
+    if (gesture.mode === 'pending') {
+      if (Math.hypot(dx, dy) < SWIPE_LOCK_PX) return;
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        gesture.mode = 'swipe-x';
+        wasDragging.current = true;
+        setIsDragging(true);
+      } else if (dy > 0) {
+        gesture.mode = 'swipe-y';
+        wasDragging.current = true;
+        setIsDragging(true);
+      } else {
+        gesture.mode = 'none';
+        return;
+      }
+    }
+
+    if (gesture.mode === 'swipe-x') {
+      const canNavigate = (dx < 0 && !!onNext) || (dx > 0 && !!onPrevious);
+      const offsetX = canNavigate ? dx : Math.max(-80, Math.min(80, dx * 0.25));
+      setSwipeOffset({ x: offsetX, y: 0 });
+    } else if (gesture.mode === 'swipe-y') {
+      setSwipeOffset({ x: 0, y: Math.max(0, dy) });
+    }
+  };
+
+  const resetTouchState = () => {
+    touchGestureRef.current.mode = 'none';
+    setIsDragging(false);
+    setSwipeOffset({ x: 0, y: 0 });
   };
 
   const onTouchEnd = (e: React.TouchEvent) => {
     const touches = e.touches;
+    const gesture = touchGestureRef.current;
+
     if (touches.length === 1) {
       const touch = touches[0];
       if (!touch) return;
-      dragStart.current = {
-        x: touch.clientX - position.x,
-        y: touch.clientY - position.y,
-      };
+      if (scaleRef.current > 1) {
+        gesture.mode = 'pan';
+        gesture.startX = touch.clientX;
+        gesture.startY = touch.clientY;
+        dragStart.current = {
+          x: touch.clientX - positionRef.current.x,
+          y: touch.clientY - positionRef.current.y,
+        };
+      } else {
+        gesture.mode = 'none';
+      }
+      return;
     }
-    if (touches.length === 0) {
-      setIsDragging(false);
+
+    if (touches.length > 0) return;
+
+    const changed = e.changedTouches[0];
+    const mode = gesture.mode;
+    const elapsed = Math.max(1, Date.now() - gesture.startTime);
+
+    if (wasDragging.current) {
+      lastGestureEndTimeRef.current = Date.now();
+    }
+
+    if (mode === 'swipe-x' && changed) {
+      const dx = changed.clientX - gesture.startX;
+      const absDx = Math.abs(dx);
+      const velocity = absDx / elapsed;
+      const containerWidth =
+        containerRef.current?.getBoundingClientRect().width || window.innerWidth;
+      const distanceThreshold = Math.min(80, Math.max(SWIPE_X_MIN_PX, containerWidth * 0.2));
+      const triggered =
+        absDx >= distanceThreshold ||
+        (absDx >= SWIPE_X_FLICK_PX && velocity >= SWIPE_X_FLICK_VELOCITY);
+
+      resetTouchState();
+      if (triggered) {
+        if (dx < 0 && onNext) {
+          handleNextImage();
+        } else if (dx > 0 && onPrevious) {
+          handlePreviousImage();
+        }
+      }
+      return;
+    }
+
+    if (mode === 'swipe-y' && changed) {
+      const dy = changed.clientY - gesture.startY;
+      const velocity = dy / elapsed;
+      const triggered =
+        dy >= SWIPE_Y_DISMISS_PX || (dy >= SWIPE_Y_FLICK_PX && velocity >= SWIPE_Y_FLICK_VELOCITY);
+
+      resetTouchState();
+      if (triggered) {
+        onClose();
+      }
+      return;
+    }
+
+    if (mode === 'pinch') {
+      resetTouchState();
+      if (scaleRef.current < 1) {
+        handleReset();
+      }
+      return;
+    }
+
+    if (
+      (mode === 'pending' || mode === 'pan') &&
+      !wasDragging.current &&
+      changed &&
+      e.target === imageRef.current
+    ) {
+      const now = Date.now();
+      const prev = lastTapRef.current;
+      if (
+        prev &&
+        now - prev.time <= DOUBLE_TAP_DELAY_MS &&
+        Math.hypot(changed.clientX - prev.x, changed.clientY - prev.y) <= DOUBLE_TAP_MAX_DIST_PX
+      ) {
+        lastTapRef.current = null;
+        lastGestureEndTimeRef.current = now;
+        wasDragging.current = true;
+        resetTouchState();
+        toggleDoubleTapZoom(changed.clientX, changed.clientY);
+        return;
+      }
+      lastTapRef.current = { time: now, x: changed.clientX, y: changed.clientY };
+    }
+
+    resetTouchState();
+  };
+
+  const onTouchCancel = () => {
+    if (wasDragging.current) {
+      lastGestureEndTimeRef.current = Date.now();
+    }
+    resetTouchState();
+    if (scaleRef.current < 1) {
+      handleReset();
     }
   };
 
   const handleReset = () => {
+    scaleRef.current = 1;
+    positionRef.current = { x: 0, y: 0 };
     setScale(1);
     setPosition({ x: 0, y: 0 });
     hideZoomLabelAfterDelay();
@@ -577,9 +851,16 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     }
   };
 
-  const handleContainerClick = () => {
+  const shouldSuppressClickAfterGesture = () => {
     if (wasDragging.current) {
       wasDragging.current = false;
+      return true;
+    }
+    return Date.now() - lastGestureEndTimeRef.current < CLICK_SUPPRESS_AFTER_GESTURE_MS;
+  };
+
+  const handleContainerClick = () => {
+    if (shouldSuppressClickAfterGesture()) {
       return;
     }
     onClose();
@@ -589,9 +870,8 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     // Stop propagation to prevent closing when clicking on the image
     e.stopPropagation();
 
-    // Don't toggle label if user was dragging
-    if (wasDragging.current) {
-      wasDragging.current = false;
+    // Don't toggle label if user was dragging or just completed a touch gesture
+    if (shouldSuppressClickAfterGesture()) {
       return;
     }
 
@@ -653,6 +933,9 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     setMenuPosition({ x: e.clientX, y: e.clientY });
   };
 
+  const dismissScale = swipeOffset.y > 0 ? Math.max(0.8, 1 - swipeOffset.y / 600) : 1;
+  const overlayOpacity = swipeOffset.y > 0 ? Math.max(0.15, 1 - swipeOffset.y / 400) : 1;
+
   return (
     <>
       {/* `no-context-menu` suppresses the WebView's native long-press image
@@ -664,17 +947,26 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
         tabIndex={-1}
         role='button'
         aria-label={_('Image viewer')}
-        className='no-context-menu fixed inset-0 z-50 flex items-center justify-center outline-hidden'
+        className='no-context-menu fixed inset-0 z-50 flex touch-none items-center justify-center outline-hidden'
         onKeyDown={handleKeyDown}
         onWheel={handleWheel}
         onTouchMove={onTouchMove}
         onTouchStart={onTouchStart}
         onTouchEnd={onTouchEnd}
+        onTouchCancel={onTouchCancel}
       >
         <div
           role='button'
           tabIndex={0}
           className='image-viewer-overlay not-eink:bg-black/50 eink:bg-base-100 not-eink:backdrop-blur-md absolute inset-0'
+          style={
+            overlayOpacity < 1
+              ? {
+                  opacity: overlayOpacity,
+                  transition: isDragging ? 'none' : 'opacity 0.2s ease-out',
+                }
+              : undefined
+          }
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               onClose();
@@ -730,6 +1022,13 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
           className={clsx(
             'relative flex h-full w-full items-center justify-center overflow-hidden',
           )}
+          style={{
+            transform:
+              swipeOffset.x !== 0 || swipeOffset.y !== 0
+                ? `translate3d(${swipeOffset.x}px, ${swipeOffset.y}px, 0) scale(${dismissScale})`
+                : undefined,
+            transition: isDragging ? 'none' : 'transform 0.2s ease-out',
+          }}
           onClick={handleContainerClick}
         >
           <img
@@ -794,7 +1093,7 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
             // The description comes from the book, whose language need not match
             // the UI's, so let the text pick its own direction.
             dir='auto'
-            className='image-caption eink-bordered not-eink:text-white not-eink:bg-black/50 absolute bottom-4 left-1/2 z-10 max-h-[30%] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 overflow-y-auto rounded-lg px-4 py-2 text-center text-sm'
+            className='image-caption eink-bordered not-eink:text-white not-eink:bg-black/50 absolute bottom-4 left-1/2 z-10 max-h-[30%] w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2 touch-pan-y overflow-y-auto rounded-lg px-4 py-2 text-center text-sm'
             style={{ marginBottom: `${gridInsets.bottom}px` }}
           >
             {caption}

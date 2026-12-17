@@ -559,3 +559,162 @@ describe('ImageViewer image context menu', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 });
+
+describe('ImageViewer touch gestures', () => {
+  const touchPoint = (clientX: number, clientY: number) => ({ clientX, clientY });
+
+  const swipe = (
+    target: Element,
+    start: { x: number; y: number },
+    end: { x: number; y: number },
+  ) => {
+    fireEvent.touchStart(target, {
+      touches: [touchPoint(start.x, start.y)],
+      changedTouches: [touchPoint(start.x, start.y)],
+    });
+    fireEvent.touchMove(target, {
+      touches: [touchPoint((start.x + end.x) / 2, (start.y + end.y) / 2)],
+      changedTouches: [touchPoint((start.x + end.x) / 2, (start.y + end.y) / 2)],
+    });
+    fireEvent.touchMove(target, {
+      touches: [touchPoint(end.x, end.y)],
+      changedTouches: [touchPoint(end.x, end.y)],
+    });
+    fireEvent.touchEnd(target, {
+      touches: [],
+      changedTouches: [touchPoint(end.x, end.y)],
+    });
+  };
+
+  it('switches to next image on left swipe and previous image on right swipe', () => {
+    const onNext = vi.fn();
+    const onPrevious = vi.fn();
+    const onClose = vi.fn();
+    const { container } = render(
+      <ImageViewer
+        src='blob:image-2'
+        onNext={onNext}
+        onPrevious={onPrevious}
+        onClose={onClose}
+        gridInsets={gridInsets}
+      />,
+    );
+    const img = container.querySelector('img')!;
+
+    swipe(img, { x: 260, y: 200 }, { x: 100, y: 205 });
+    expect(onNext).toHaveBeenCalledTimes(1);
+    expect(onPrevious).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    swipe(img, { x: 100, y: 200 }, { x: 260, y: 195 });
+    expect(onPrevious).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('pans instead of switching images when swiping horizontally while zoomed in', () => {
+    const onNext = vi.fn();
+    const { container } = render(
+      <ImageViewer src='blob:image-1' onNext={onNext} onClose={vi.fn()} gridInsets={gridInsets} />,
+    );
+    const img = container.querySelector('img')!;
+
+    // Zoom to 2x first
+    fireEvent.doubleClick(img);
+    expect(img.style.transform).toContain('scale(2)');
+
+    swipe(img, { x: 260, y: 200 }, { x: 100, y: 200 });
+    expect(onNext).not.toHaveBeenCalled();
+    expect(img.style.transform).toContain('translate(-80px, 0px)');
+  });
+
+  it('closes viewer on downward swipe when unzoomed, but ignores touches inside caption', () => {
+    const onClose = vi.fn();
+    const { container } = render(
+      <ImageViewer
+        src='blob:image-1'
+        caption='Scrollable description'
+        onClose={onClose}
+        gridInsets={gridInsets}
+      />,
+    );
+
+    const captionEl = container.querySelector('.image-caption')!;
+    swipe(captionEl, { x: 150, y: 400 }, { x: 150, y: 560 });
+    expect(onClose).not.toHaveBeenCalled();
+
+    const img = container.querySelector('img')!;
+    swipe(img, { x: 150, y: 150 }, { x: 155, y: 310 });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports two-finger pinch zoom and snaps back to 1x when released below 1x', () => {
+    const { container } = render(
+      <ImageViewer src='blob:image-1' onClose={vi.fn()} gridInsets={gridInsets} />,
+    );
+    const viewer = container.querySelector('[aria-label="Image viewer"]') as HTMLElement;
+    const img = container.querySelector('img')!;
+    viewer.getBoundingClientRect = () =>
+      ({
+        width: 400,
+        height: 400,
+        top: 0,
+        left: 0,
+        right: 400,
+        bottom: 400,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    // Pinch out: distance 100 -> 200 (2x)
+    fireEvent.touchStart(viewer, {
+      touches: [touchPoint(150, 200), touchPoint(250, 200)],
+      changedTouches: [touchPoint(150, 200), touchPoint(250, 200)],
+    });
+    fireEvent.touchMove(viewer, {
+      touches: [touchPoint(100, 200), touchPoint(300, 200)],
+      changedTouches: [touchPoint(100, 200), touchPoint(300, 200)],
+    });
+    fireEvent.touchEnd(viewer, { touches: [], changedTouches: [touchPoint(100, 200)] });
+    expect(img.style.transform).toContain('scale(2)');
+
+    // Pinch in below 1x: distance 200 -> 60 -> snaps back to 1x on release
+    fireEvent.touchStart(viewer, {
+      touches: [touchPoint(100, 200), touchPoint(300, 200)],
+      changedTouches: [touchPoint(100, 200), touchPoint(300, 200)],
+    });
+    fireEvent.touchMove(viewer, {
+      touches: [touchPoint(170, 200), touchPoint(230, 200)],
+      changedTouches: [touchPoint(170, 200), touchPoint(230, 200)],
+    });
+    fireEvent.touchEnd(viewer, { touches: [], changedTouches: [touchPoint(170, 200)] });
+    expect(img.style.transform).toContain('scale(1)');
+  });
+
+  it('toggles zoom on touch double-tap and resets zoom when src changes', () => {
+    const { container, rerender } = render(
+      <ImageViewer src='blob:image-1' onClose={vi.fn()} gridInsets={gridInsets} />,
+    );
+    const img = container.querySelector('img')!;
+
+    // First tap
+    fireEvent.touchStart(img, {
+      touches: [touchPoint(150, 150)],
+      changedTouches: [touchPoint(150, 150)],
+    });
+    fireEvent.touchEnd(img, { touches: [], changedTouches: [touchPoint(150, 150)] });
+
+    // Second tap shortly after -> zooms in
+    fireEvent.touchStart(img, {
+      touches: [touchPoint(152, 151)],
+      changedTouches: [touchPoint(152, 151)],
+    });
+    fireEvent.touchEnd(img, { touches: [], changedTouches: [touchPoint(152, 151)] });
+    expect(img.style.transform).toContain('scale(2)');
+
+    // Switching to another image resets scale and position cleanly
+    rerender(<ImageViewer src='blob:image-2' onClose={vi.fn()} gridInsets={gridInsets} />);
+    expect(img.style.transform).toContain('scale(1)');
+    expect(img.style.transform).toContain('translate(0px, 0px)');
+  });
+});
