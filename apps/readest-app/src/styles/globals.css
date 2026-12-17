@@ -1099,9 +1099,21 @@
     display: none;
   }
 
+  /* Prevent browser touch gestures (scroll/overscroll/pointercancel) from
+     interrupting touch/pen window dragging on desktop title bars (WindowButtons). */
+  [data-window-drag] {
+    touch-action: none;
+  }
+
+  [data-window-drag] .dropdown-container,
+  [data-window-drag] .exclude-title-bar-mousedown {
+    touch-action: auto;
+  }
+
   /* an unfocused title-bar search field drags the window (WindowButtons) */
   [data-window-drag] input.window-drag-input:not(:focus) {
     cursor: default;
+    touch-action: none;
   }
 
   [data-eink='true'] input.search-input,

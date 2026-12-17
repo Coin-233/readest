@@ -214,4 +214,103 @@ describe('startPointerWindowMove', () => {
       expect.objectContaining({ x: 200, y: 200 }),
     );
   });
+
+  test('tracks touch pointer moves with pointerId filtering, moveThreshold, and pointer capture', async () => {
+    const captureEl = document.createElement('div');
+    const setPointerCapture = vi.fn();
+    const releasePointerCapture = vi.fn();
+    captureEl.setPointerCapture = setPointerCapture;
+    captureEl.hasPointerCapture = () => true;
+    captureEl.releasePointerCapture = releasePointerCapture;
+
+    const onDragStart = vi.fn();
+    const onTapWithoutDrag = vi.fn();
+    const start = new PointerEvent('pointerdown', {
+      pointerId: 7,
+      pointerType: 'touch',
+      isPrimary: true,
+      screenX: 100,
+      screenY: 50,
+      clientX: 100,
+      clientY: 50,
+    });
+
+    await startPointerWindowMove(start, {
+      moveThreshold: 5,
+      captureElement: captureEl,
+      onDragStart,
+      onTapWithoutDrag,
+    });
+    expect(setPointerCapture).toHaveBeenCalledWith(7);
+
+    // Sub-threshold movement and unrelated pointerId are ignored
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 7,
+        pointerType: 'touch',
+        screenX: 102,
+        screenY: 51,
+      }),
+    );
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 99,
+        pointerType: 'touch',
+        screenX: 300,
+        screenY: 300,
+      }),
+    );
+    frames.splice(0).forEach((cb) => cb(0));
+    expect(windowMock.setPosition).not.toHaveBeenCalled();
+    expect(onDragStart).not.toHaveBeenCalled();
+
+    // Crossing threshold moves the window smoothly
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 7,
+        pointerType: 'touch',
+        screenX: 140,
+        screenY: 90,
+      }),
+    );
+    frames.splice(0).forEach((cb) => cb(0));
+    expect(onDragStart).toHaveBeenCalledOnce();
+    expect(windowMock.setPosition).toHaveBeenLastCalledWith(
+      expect.objectContaining({ x: 140, y: 240 }),
+    );
+
+    window.dispatchEvent(
+      new PointerEvent('pointerup', {
+        pointerId: 7,
+        pointerType: 'touch',
+        screenX: 160,
+        screenY: 110,
+      }),
+    );
+    expect(releasePointerCapture).toHaveBeenCalledWith(7);
+    expect(onTapWithoutDrag).not.toHaveBeenCalled();
+  });
+
+  test('invokes onTapWithoutDrag when a touch press ends without crossing moveThreshold', async () => {
+    const onTapWithoutDrag = vi.fn();
+    const start = new PointerEvent('pointerdown', {
+      pointerId: 3,
+      pointerType: 'touch',
+      isPrimary: true,
+      screenX: 100,
+      screenY: 50,
+    });
+
+    await startPointerWindowMove(start, { moveThreshold: 5, onTapWithoutDrag });
+    window.dispatchEvent(
+      new PointerEvent('pointerup', {
+        pointerId: 3,
+        pointerType: 'touch',
+        screenX: 101,
+        screenY: 51,
+      }),
+    );
+    expect(windowMock.setPosition).not.toHaveBeenCalled();
+    expect(onTapWithoutDrag).toHaveBeenCalledOnce();
+  });
 });

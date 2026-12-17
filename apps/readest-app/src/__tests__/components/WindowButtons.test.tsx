@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import WindowButtons from '@/components/WindowButtons';
 
 const startDragging = vi.fn().mockResolvedValue(undefined);
+const toggleMaximize = vi.fn().mockResolvedValue(undefined);
 const startPointerWindowMove = vi.fn().mockResolvedValue(undefined);
 let hasWindowBar = false;
 let pointerWindowControls = false;
@@ -26,13 +27,14 @@ vi.mock('@/services/environment', () => ({
 }));
 
 vi.mock('@/utils/windowPointerDrag', () => ({
-  startPointerWindowMove: (e: MouseEvent) => startPointerWindowMove(e),
+  startPointerWindowMove: (e: MouseEvent | PointerEvent, options?: unknown) =>
+    startPointerWindowMove(e, options),
 }));
 
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
     startDragging,
-    toggleMaximize: vi.fn().mockResolvedValue(undefined),
+    toggleMaximize,
     isMaximized: async () => windowState.maximized,
     isFullscreen: async () => windowState.fullscreen,
     onResized: async (handler: () => void) => {
@@ -350,6 +352,103 @@ describe('WindowButtons', () => {
       expect(startPointerWindowMove).toHaveBeenCalledOnce();
       expect(startPointerWindowMove.mock.calls[0]![0]).toMatchObject({ screenX: 100, screenY: 10 });
       expect(startDragging).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('touch and pen title-bar dragging (Windows WebView2)', () => {
+    it('uses pointer-driven window move on touch instead of Win32 startDragging', async () => {
+      hasWindowBar = true;
+      pointerWindowControls = false;
+      render(<WindowButtonsHarness />);
+
+      const header = screen.getByTestId('header');
+      await act(async () => {
+        header.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 1,
+            pointerType: 'touch',
+            isPrimary: true,
+            clientX: 120,
+            clientY: 16,
+            screenX: 120,
+            screenY: 16,
+          }),
+        );
+        await flush();
+      });
+
+      expect(startPointerWindowMove).toHaveBeenCalledOnce();
+      expect(startPointerWindowMove.mock.calls[0]![1]).toMatchObject({
+        moveThreshold: 5,
+        captureElement: header,
+      });
+      expect(startDragging).not.toHaveBeenCalled();
+    });
+
+    it('supports touch dragging and tap-to-focus on the unfocused search field', async () => {
+      hasWindowBar = true;
+      render(<SearchFieldHarness />);
+      const input = screen.getByRole('textbox', { name: 'Search' });
+
+      await act(async () => {
+        input.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 2,
+            pointerType: 'touch',
+            isPrimary: true,
+            clientX: 100,
+            clientY: 16,
+            screenX: 100,
+            screenY: 16,
+          }),
+        );
+        await flush();
+      });
+
+      expect(startPointerWindowMove).toHaveBeenCalledOnce();
+      const options = startPointerWindowMove.mock.calls[0]![1] as {
+        onTapWithoutDrag?: () => void;
+      };
+      options.onTapWithoutDrag?.();
+      expect(document.activeElement).toBe(input);
+    });
+
+    it('toggles maximize on quick touch double-tap on the title bar', async () => {
+      hasWindowBar = true;
+      render(<WindowButtonsHarness />);
+      const header = screen.getByTestId('header');
+
+      await act(async () => {
+        header.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 1,
+            pointerType: 'touch',
+            isPrimary: true,
+            clientX: 100,
+            clientY: 16,
+          }),
+        );
+        header.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 2,
+            pointerType: 'touch',
+            isPrimary: true,
+            clientX: 104,
+            clientY: 18,
+          }),
+        );
+        await flush();
+      });
+
+      expect(toggleMaximize).toHaveBeenCalledOnce();
     });
   });
 });

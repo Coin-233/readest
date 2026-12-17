@@ -9,6 +9,9 @@ import { startPointerWindowMove } from '@/utils/windowPointerDrag';
 import { useTranslation } from '@/hooks/useTranslation';
 
 const DRAG_INPUT_THRESHOLD = 4;
+const TOUCH_DRAG_THRESHOLD = 5;
+const DOUBLE_TAP_MAX_DIST_PX = 30;
+const COMPAT_MOUSE_SUPPRESS_MS = 500;
 
 interface WindowButtonsProps {
   className?: string;
@@ -58,8 +61,8 @@ const WindowButtons: React.FC<WindowButtonsProps> = ({
 
   const touchState = useRef({
     lastPointerTime: 0,
+    lastNonMouseTime: 0,
     pointerStartPosition: { x: 0, y: 0 },
-    isDragging: false,
   });
 
   const isExcludedElement = (target: HTMLElement) => {
@@ -128,6 +131,10 @@ const WindowButtons: React.FC<WindowButtonsProps> = ({
   };
 
   const handleMouseDown = async (e: MouseEvent) => {
+    if (Date.now() - touchState.current.lastNonMouseTime < COMPAT_MOUSE_SUPPRESS_MS) {
+      return;
+    }
+
     const target = e.target as HTMLElement;
 
     if (
@@ -156,13 +163,29 @@ const WindowButtons: React.FC<WindowButtonsProps> = ({
   };
 
   const handlePointerDown = async (e: PointerEvent) => {
-    const target = e.target as HTMLElement;
-
-    if (isExcludedElement(target)) {
+    if (e.pointerType === 'mouse' || !e.isPrimary) {
       return;
     }
 
-    if (e.pointerType === 'mouse') {
+    const target = e.target as HTMLElement;
+    touchState.current.lastNonMouseTime = Date.now();
+
+    if (
+      target instanceof HTMLInputElement &&
+      target.classList.contains('window-drag-input') &&
+      !target.disabled &&
+      document.activeElement !== target
+    ) {
+      e.preventDefault();
+      void startPointerWindowMove(e, {
+        moveThreshold: DRAG_INPUT_THRESHOLD,
+        captureElement: headerRef?.current,
+        onTapWithoutDrag: () => target.focus(),
+      });
+      return;
+    }
+
+    if (isExcludedElement(target)) {
       return;
     }
 
@@ -170,51 +193,34 @@ const WindowButtons: React.FC<WindowButtonsProps> = ({
 
     const currentTime = Date.now();
     const timeDiff = currentTime - touchState.current.lastPointerTime;
+    const tapDist = Math.hypot(
+      e.clientX - touchState.current.pointerStartPosition.x,
+      e.clientY - touchState.current.pointerStartPosition.y,
+    );
 
     touchState.current.pointerStartPosition = {
       x: e.clientX,
       y: e.clientY,
     };
 
-    if (timeDiff < 300) {
+    if (timeDiff < 300 && tapDist <= DOUBLE_TAP_MAX_DIST_PX) {
+      touchState.current.lastPointerTime = 0;
       const { getCurrentWindow } = await import('@tauri-apps/api/window');
       getCurrentWindow().toggleMaximize();
       return;
     }
 
     touchState.current.lastPointerTime = currentTime;
-    touchState.current.isDragging = false;
-  };
-
-  const handlePointerMove = async (e: PointerEvent) => {
-    const target = e.target as HTMLElement;
-
-    if (isExcludedElement(target) || touchState.current.isDragging) {
-      return;
-    }
-
-    if (e.pointerType === 'mouse') {
-      return;
-    }
-
-    e.preventDefault();
-
-    const deltaX = Math.abs(e.clientX - touchState.current.pointerStartPosition.x);
-    const deltaY = Math.abs(e.clientY - touchState.current.pointerStartPosition.y);
-
-    if (deltaX > 5 || deltaY > 5) {
-      touchState.current.isDragging = true;
-      try {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window');
-        await getCurrentWindow().startDragging();
-      } catch (error) {
-        console.warn('Failed to start window dragging:', error);
-      }
-    }
-  };
-
-  const handlePointerUp = () => {
-    touchState.current.isDragging = false;
+    // On Windows WebView2, native `startDragging()` posts WM_NCLBUTTONDOWN(HTCAPTION)
+    // which only tracks mouse buttons and immediately aborts for touch/pen input.
+    // Drive touch/pen window moves through pointer events instead.
+    void startPointerWindowMove(e, {
+      moveThreshold: TOUCH_DRAG_THRESHOLD,
+      captureElement: headerRef?.current,
+      onDragStart: () => {
+        touchState.current.lastPointerTime = 0;
+      },
+    });
   };
 
   useEffect(() => {
@@ -226,17 +232,11 @@ const WindowButtons: React.FC<WindowButtonsProps> = ({
     headerElement.setAttribute('data-window-drag', '');
     headerElement.addEventListener('mousedown', handleMouseDown);
     headerElement.addEventListener('pointerdown', handlePointerDown);
-    headerElement.addEventListener('pointermove', handlePointerMove);
-    headerElement.addEventListener('pointerup', handlePointerUp);
-    headerElement.addEventListener('pointercancel', handlePointerUp);
 
     return () => {
       headerElement.removeAttribute('data-window-drag');
       headerElement.removeEventListener('mousedown', handleMouseDown);
       headerElement.removeEventListener('pointerdown', handlePointerDown);
-      headerElement.removeEventListener('pointermove', handlePointerMove);
-      headerElement.removeEventListener('pointerup', handlePointerUp);
-      headerElement.removeEventListener('pointercancel', handlePointerUp);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appService?.hasWindowBar, headerRef]);
