@@ -2,6 +2,7 @@
 
 import React, { useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo } from 'react';
 import clsx from 'clsx';
+import tinycolor from 'tinycolor2';
 import { Insets } from '@/types/misc';
 import { RsvpState, RSVPController } from '@/services/rsvp';
 import { containsCJK, isRTLText, splitAtFocus } from '@/services/rsvp/utils';
@@ -843,8 +844,16 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
   // Use theme colors directly from themeCode (bg, fg, primary are already resolved from palette)
   const bgColor = themeCode.bg;
   const fgColor = themeCode.fg;
-  const accentColor = themeCode.primary;
-  const effectiveOrpColor = ORP_COLOR_OPTIONS[orpColorIndex] || accentColor;
+  const themeColor = themeCode.primary;
+  // Every accent follows the Focus color the reader picked (#8709).
+  const focusColor = ORP_COLOR_OPTIONS[orpColorIndex];
+  const accentColor = focusColor || themeColor;
+  // Text on an accent fill: the theme background on the theme accent; on a
+  // Focus color, whichever of the theme's colors reads better (white on green
+  // is 2.3:1).
+  const onAccentColor = focusColor
+    ? tinycolor.mostReadable(focusColor, [bgColor, fgColor]).toHexString()
+    : bgColor;
   const currentFontSize =
     FONT_SIZE_OPTIONS[fontSizeIndex] ?? FONT_SIZE_OPTIONS[DEFAULT_FONT_SIZE_INDEX]!;
 
@@ -1113,7 +1122,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
                     wordIndex={wordIndex}
                     isCurrent={isCurrent}
                     currentRef={wordIndex === state.currentIndex ? contextWordRef : undefined}
-                    orpColor={isCurrent ? effectiveOrpColor : undefined}
+                    orpColor={isCurrent ? accentColor : undefined}
                   />
                 );
               })}
@@ -1171,7 +1180,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
                           <span
                             key={i}
                             className='rsvp-chunk-word font-bold'
-                            style={{ color: effectiveOrpColor }}
+                            style={{ color: accentColor }}
                           >
                             {word.text}
                           </span>
@@ -1181,7 +1190,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
                       return (
                         <span key={i} className='rsvp-chunk-word'>
                           <span className='opacity-60'>{parts.before}</span>
-                          <span className='font-bold' style={{ color: effectiveOrpColor }}>
+                          <span className='font-bold' style={{ color: accentColor }}>
                             {parts.focus}
                           </span>
                           <span className='opacity-60'>{parts.after}</span>
@@ -1198,7 +1207,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
                     // restores correct letter order and connection for RTL.
                     <span
                       className='rsvp-word-whole relative z-10 font-bold'
-                      style={{ color: effectiveOrpColor }}
+                      style={{ color: accentColor }}
                       dir={isRTLWord ? 'rtl' : undefined}
                     >
                       {currentWord.text}
@@ -1214,7 +1223,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
                       <span
                         ref={orpRef}
                         className='rsvp-word-orp relative z-10 font-bold'
-                        style={{ color: effectiveOrpColor }}
+                        style={{ color: accentColor }}
                       >
                         {orpChar}
                       </span>
@@ -1418,8 +1427,10 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
         {showSettings && (
           <div className='mt-3 flex flex-wrap items-center justify-evenly gap-x-8 gap-y-4 text-xs md:justify-center'>
             {/* Punctuation pause */}
-            <label className='flex cursor-pointer items-center gap-1.5 font-medium opacity-80'>
-              <span className='me-0.5 font-medium opacity-50'>{_('Punctuation Delay')}</span>
+            <label className='flex cursor-pointer items-center gap-1.5 font-medium not-eink:opacity-80'>
+              <span className='me-0.5 font-medium not-eink:opacity-50'>
+                {_('Punctuation Delay')}
+              </span>
               <select
                 className='eink-bordered cursor-pointer rounded-sm border border-gray-500/30 bg-gray-500/20 px-1.5 py-1 text-xs font-medium transition-colors hover:border-gray-500/40 hover:bg-gray-500/30'
                 style={{ color: 'inherit' }}
@@ -1435,8 +1446,8 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
             </label>
 
             {/* Pre-start countdown delay */}
-            <label className='flex cursor-pointer items-center gap-1.5 font-medium opacity-80'>
-              <span className='me-0.5 font-medium opacity-50'>{_('Start Delay')}</span>
+            <label className='flex cursor-pointer items-center gap-1.5 font-medium not-eink:opacity-80'>
+              <span className='me-0.5 font-medium not-eink:opacity-50'>{_('Start Delay')}</span>
               <select
                 data-testid='rsvp-start-delay-select'
                 className='eink-bordered cursor-pointer rounded-sm border border-gray-500/30 bg-gray-500/20 px-1.5 py-1 text-xs font-medium transition-colors hover:border-gray-500/40 hover:bg-gray-500/30'
@@ -1452,10 +1463,30 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
               </select>
             </label>
 
+            {/* Countdown when unpausing; follows Start Delay until set */}
+            <label className='flex cursor-pointer items-center gap-1.5 font-medium not-eink:opacity-80'>
+              <span className='me-0.5 font-medium not-eink:opacity-50'>{_('Resume Delay')}</span>
+              <select
+                data-testid='rsvp-resume-delay-select'
+                className='eink-bordered cursor-pointer rounded-sm border border-gray-500/30 bg-gray-500/20 px-1.5 py-1 text-xs font-medium transition-colors hover:border-gray-500/40 hover:bg-gray-500/30'
+                style={{ color: 'inherit' }}
+                value={state.resumeDelaySeconds ?? state.startDelaySeconds}
+                onChange={(e) => controller.setResumeDelay(parseInt(e.target.value, 10))}
+              >
+                {controller.getStartDelayOptions().map((option) => (
+                  <option key={option} value={option}>
+                    {option === 0 ? _('Off') : `${option}s`}
+                  </option>
+                ))}
+              </select>
+            </label>
+
             {/* Words per flash — CJK text is always shown one word at a time */}
             {!state.hasCJK && (
-              <label className='flex cursor-pointer items-center gap-1.5 font-medium opacity-80'>
-                <span className='me-0.5 font-medium opacity-50'>{_('Words per Flash')}</span>
+              <label className='flex cursor-pointer items-center gap-1.5 font-medium not-eink:opacity-80'>
+                <span className='me-0.5 font-medium not-eink:opacity-50'>
+                  {_('Words per Flash')}
+                </span>
                 <select
                   data-testid='rsvp-chunk-size-select'
                   className='eink-bordered cursor-pointer rounded-sm border border-gray-500/30 bg-gray-500/20 px-1.5 py-1 text-xs font-medium transition-colors hover:border-gray-500/40 hover:bg-gray-500/30'
@@ -1475,7 +1506,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
 
             {/* Font size */}
             <div className='flex items-center gap-0.5'>
-              <span className='me-0.5 font-medium opacity-50'>{_('Font')}</span>
+              <span className='me-0.5 font-medium not-eink:opacity-50'>{_('Font')}</span>
               <button
                 aria-label={_('Decrease font size')}
                 className='flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border-none bg-transparent transition-colors hover:bg-gray-500/20 active:scale-95'
@@ -1499,7 +1530,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
 
             {/* Split hyphenated words */}
             <div className='config-item gap-2'>
-              <span className='opacity-50'>{_('Split Hyphens')}</span>
+              <span className='not-eink:opacity-50'>{_('Split Hyphens')}</span>
               <Toggle
                 checked={state.splitHyphens}
                 onChange={(e) => controller.setSplitHyphens(e.target.checked)}
@@ -1508,7 +1539,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
 
             {/* Warm-up — start slower and reach the set speed over a few seconds */}
             <div className='config-item gap-2'>
-              <span className='opacity-50'>{_('Warm-up')}</span>
+              <span className='not-eink:opacity-50'>{_('Warm-up')}</span>
               <Toggle
                 data-testid='rsvp-warmup-toggle'
                 checked={state.warmup}
@@ -1518,7 +1549,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
 
             {/* Extra time on long words and numbers */}
             <div className='config-item gap-2'>
-              <span className='opacity-50'>{_('Long Word Delay')}</span>
+              <span className='not-eink:opacity-50'>{_('Long Word Delay')}</span>
               <Toggle
                 data-testid='rsvp-long-word-delay-toggle'
                 checked={state.longWordDelay}
@@ -1529,7 +1560,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
             {/* In-page — highlight the words in the book's own text instead */}
             {onShowInPage && (
               <div className='config-item gap-2'>
-                <span className='opacity-50'>{_('In-Page')}</span>
+                <span className='not-eink:opacity-50'>{_('In-Page')}</span>
                 <Toggle data-testid='rsvp-in-page-toggle' checked={false} onChange={onShowInPage} />
               </div>
             )}
@@ -1537,7 +1568,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
             {/* CJK character mode — split CJK text per-character */}
             {state.hasCJK && (
               <div className='config-item gap-2'>
-                <span className='opacity-50'>{_('Character Mode')}</span>
+                <span className='not-eink:opacity-50'>{_('Character Mode')}</span>
                 <Toggle
                   data-testid='rsvp-char-mode-toggle'
                   checked={state.cjkCharMode}
@@ -1549,7 +1580,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
             {/* CJK whole-word highlight — color and center the full word */}
             {state.hasCJK && (
               <div className='config-item gap-2'>
-                <span className='opacity-50'>{_('Highlight Word')}</span>
+                <span className='not-eink:opacity-50'>{_('Highlight Word')}</span>
                 <Toggle
                   data-testid='rsvp-highlight-word-toggle'
                   checked={highlightWholeWord}
@@ -1560,7 +1591,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
 
             {/* ORP color */}
             <div className='flex items-center gap-1.5'>
-              <span className='me-0.5 font-medium opacity-50'>{_('Focus')}</span>
+              <span className='me-0.5 font-medium not-eink:opacity-50'>{_('Focus')}</span>
               {ORP_COLOR_OPTIONS.map((color, idx) => (
                 <button
                   key={idx}
@@ -1571,7 +1602,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
                       ? 'scale-110 border-current'
                       : 'border-transparent hover:scale-105',
                   )}
-                  style={{ backgroundColor: color || accentColor }}
+                  style={{ backgroundColor: color || themeColor }}
                   aria-label={idx === 0 ? _('Theme color') : `Color ${idx}`}
                   title={idx === 0 ? _('Theme color') : undefined}
                 />
@@ -1590,7 +1621,7 @@ const RSVPOverlay: React.FC<RSVPOverlayProps> = ({
             left: `${lookup.left}px`,
             top: `${lookup.top}px`,
             backgroundColor: accentColor,
-            color: bgColor,
+            color: onAccentColor,
           }}
           // Pressing the pill would collapse the selection and take the pill
           // away before the click.

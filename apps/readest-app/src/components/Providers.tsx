@@ -15,6 +15,7 @@ import { useCustomTextureStore } from '@/store/customTextureStore';
 import { useSafeAreaInsets } from '@/hooks/useSafeAreaInsets';
 import { useSettingsSync } from '@/hooks/useSettingsSync';
 import { useSystemSelectionMenu } from '@/hooks/useSystemSelectionMenu';
+import { useTrayMenuLabels } from '@/hooks/useTrayMenuLabels';
 import { useDefaultIconSize } from '@/hooks/useResponsiveSize';
 import { useBackgroundTexture } from '@/hooks/useBackgroundTexture';
 import { useEinkMode } from '@/hooks/useEinkMode';
@@ -48,6 +49,7 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
   useSafeAreaInsets(); // Initialize safe area insets
   useSettingsSync(); // Adopt global settings broadcast by other windows (#4580)
   useSystemSelectionMenu(); // Let iOS copy selected app text (#8045)
+  useTrayMenuLabels(); // Translate the Windows tray menu (#8727)
 
   useEffect(() => {
     const handlerLanguageChanged = (lng: string) => {

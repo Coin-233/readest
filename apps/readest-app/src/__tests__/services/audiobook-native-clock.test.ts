@@ -70,13 +70,16 @@ describe('NativeAudiobookClock', () => {
     expect(controlCalls.some((c) => c['action'] === 'resume')).toBe(true);
     expect(clock.paused).toBe(false);
 
+    // Extrapolated against wall-clock while playing (mirrors
+    // NativeNarrationPlayer): frozen here, since a busy CI runner let 6 ms
+    // pass between the seek and the read.
+    const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
     await clock.seek(30);
     expect(controlCalls.some((c) => c['action'] === 'seek' && c['positionMs'] === 30000)).toBe(
       true,
     );
-    // Extrapolated against wall-clock while playing (mirrors
-    // NativeNarrationPlayer), so a few microseconds may have ticked by.
-    expect(clock.currentTime).toBeCloseTo(30, 2);
+    expect(clock.currentTime).toBe(30);
+    now.mockRestore();
 
     clock.playbackRate = 1.5;
     await vi.waitFor(() =>
@@ -106,6 +109,18 @@ describe('NativeAudiobookClock', () => {
     expect(
       controlCalls.filter((c) => c['action'] === 'set-rate' && c['rate'] === 1.5),
     ).toHaveLength(1);
+  });
+
+  // The native player keeps its rate across sessions (Edge TTS relies on it),
+  // so a clock at 1x must say so: after Read Aloud at 1.2x, a BookOrbit
+  // audiobook opened at 1x played at 1.2x while the player showed 1x.
+  test("load() sets 1x too, so an earlier session's rate does not carry over", async () => {
+    const clock = new NativeAudiobookClock();
+
+    await clock.load('https://abs.example/f/1', 0);
+
+    const afterLoad = controlCalls.slice(controlCalls.findIndex((c) => c['action'] === 'load'));
+    expect(afterLoad).toContainEqual({ action: 'set-rate', rate: 1 });
   });
 
   test('currentTime setter issues a native seek', async () => {
