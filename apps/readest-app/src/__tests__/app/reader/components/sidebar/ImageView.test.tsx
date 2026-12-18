@@ -58,12 +58,16 @@ vi.mock('@/components/ModalPortal', () => ({
 vi.mock('@/app/reader/components/ImageViewer', () => ({
   default: ({
     src,
+    previousSrc,
+    nextSrc,
     caption,
     onClose,
     onPrevious,
     onNext,
   }: {
     src: string | null;
+    previousSrc?: string | null;
+    nextSrc?: string | null;
     caption?: string;
     onClose: () => void;
     onPrevious?: () => void;
@@ -71,6 +75,8 @@ vi.mock('@/app/reader/components/ImageViewer', () => ({
   }) => (
     <div data-testid='image-viewer'>
       <span data-testid='viewer-src'>{src}</span>
+      <span data-testid='viewer-prev-src'>{previousSrc ?? ''}</span>
+      <span data-testid='viewer-next-src'>{nextSrc ?? ''}</span>
       <span data-testid='viewer-caption'>{caption}</span>
       {onPrevious && (
         <button type='button' onClick={onPrevious}>
@@ -137,6 +143,10 @@ describe('Sidebar ImageView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'First pic' }));
     await waitFor(() => expect(screen.getByTestId('image-viewer')).toBeTruthy());
     expect(screen.getByTestId('viewer-src').textContent).toBe('data:image/png;base64,AAAA');
+    await waitFor(() =>
+      expect(screen.getByTestId('viewer-next-src').textContent).toBe('data:image/png;base64,BBBB'),
+    );
+    expect(screen.getByTestId('viewer-prev-src').textContent).toBe('');
     expect(screen.getByTestId('viewer-caption').textContent).toBe('1 / 2 · First pic');
     expect(screen.queryByRole('button', { name: 'prev' })).toBeNull();
 
@@ -145,6 +155,10 @@ describe('Sidebar ImageView', () => {
     await waitFor(() =>
       expect(screen.getByTestId('viewer-src').textContent).toBe('data:image/png;base64,BBBB'),
     );
+    await waitFor(() =>
+      expect(screen.getByTestId('viewer-prev-src').textContent).toBe('data:image/png;base64,AAAA'),
+    );
+    expect(screen.getByTestId('viewer-next-src').textContent).toBe('');
     expect(screen.getByTestId('viewer-caption').textContent).toBe('2 / 2 · Second pic');
     expect(screen.queryByRole('button', { name: 'next' })).toBeNull();
 

@@ -998,12 +998,18 @@ const FoliateViewer: React.FC<{
   const autoscrollAnchor = useMiddleClickAutoscroll(bookKey, viewRef, containerRef);
 
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
+  const [previousImageSrc, setPreviousImageSrc] = useState<string | null>(null);
+  const [nextImageSrc, setNextImageSrc] = useState<string | null>(null);
   // How the page drew that image (its filter and the plate behind its
   // transparent area), so the viewer can match the page instead of showing the
   // bare bitmap on a dark backdrop.
   const [selectedImageRenderStyle, setSelectedImageRenderStyle] = useState<ImageRenderStyle | null>(
     null,
   );
+  const [previousImageRenderStyle, setPreviousImageRenderStyle] = useState<ImageRenderStyle | null>(
+    null,
+  );
+  const [nextImageRenderStyle, setNextImageRenderStyle] = useState<ImageRenderStyle | null>(null);
   // The description of the image on screen, kept next to `selectedImage` so the
   // two can never drift apart (the pressed image may be missing from the list).
   const [selectedImageAlt, setSelectedImageAlt] = useState<string>('');
@@ -1013,30 +1019,65 @@ const FoliateViewer: React.FC<{
   // Bumped whenever the viewer shows another image or closes, so a jump that
   // lands late does not apply its image's rendering to the one now on screen.
   const imageSelectionRef = useRef(0);
-
-  const handleImagePress = useCallback(async (src: string) => {
-    imageSelectionRef.current += 1;
-    try {
-      // Get all images from the current document
-      const allImages = collectDocumentImages(
-        viewRef.current?.renderer.getContents() ?? [],
-        (index, range) => viewRef.current?.getCFI(index, range) || null,
-      );
-
-      // Find the index of the pressed image
-      const index = allImages.findIndex((img) => img.src === src);
-
-      setImageList(allImages);
-      setCurrentImageIndex(index >= 0 ? index : 0);
-      setSelectedImageAlt(index >= 0 ? allImages[index]!.alt : '');
-      setSelectedImageRenderStyle(captureImageRenderStyle(viewRef.current, src));
-
-      const dataUrl = await convertBlobUrlToDataUrl(src);
-      setSelectedImage(dataUrl);
-    } catch (error) {
-      console.error('Failed to load image:', error);
+  // Small LRU cache of converted data URLs for the open viewer session so
+  // adjacent slides render immediately during continuous swipe gestures.
+  const imageDataUrlCacheRef = useRef<Map<string, string>>(new Map());
+  const rememberImageDataUrl = useCallback((source: string, dataUrl: string) => {
+    const cache = imageDataUrlCacheRef.current;
+    cache.delete(source);
+    cache.set(source, dataUrl);
+    if (cache.size > 10) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) {
+        cache.delete(oldestKey);
+      }
     }
   }, []);
+
+  const handleImagePress = useCallback(
+    async (src: string) => {
+      const selection = ++imageSelectionRef.current;
+      try {
+        // Get all images from the current document
+        const allImages = collectDocumentImages(
+          viewRef.current?.renderer.getContents() ?? [],
+          (index, range) => viewRef.current?.getCFI(index, range) || null,
+        );
+
+        // Find the index of the pressed image
+        const index = allImages.findIndex((img) => img.src === src);
+        const resolvedIndex = index >= 0 ? index : 0;
+
+        setImageList(allImages);
+        setCurrentImageIndex(resolvedIndex);
+        setSelectedImageAlt(index >= 0 ? allImages[index]!.alt : '');
+        setSelectedImageRenderStyle(captureImageRenderStyle(viewRef.current, src));
+
+        const prevItem = resolvedIndex > 0 ? allImages[resolvedIndex - 1] : undefined;
+        const nextItem =
+          resolvedIndex < allImages.length - 1 ? allImages[resolvedIndex + 1] : undefined;
+        setPreviousImageRenderStyle(
+          prevItem ? captureImageRenderStyle(viewRef.current, prevItem.src) : null,
+        );
+        setNextImageRenderStyle(
+          nextItem ? captureImageRenderStyle(viewRef.current, nextItem.src) : null,
+        );
+
+        const cached = imageDataUrlCacheRef.current.get(src);
+        const dataUrl = cached ?? (await convertBlobUrlToDataUrl(src));
+        rememberImageDataUrl(src, dataUrl);
+        if (selection !== imageSelectionRef.current) return;
+        setPreviousImageSrc(
+          prevItem ? (imageDataUrlCacheRef.current.get(prevItem.src) ?? null) : null,
+        );
+        setNextImageSrc(nextItem ? (imageDataUrlCacheRef.current.get(nextItem.src) ?? null) : null);
+        setSelectedImage(dataUrl);
+      } catch (error) {
+        console.error('Failed to load image:', error);
+      }
+    },
+    [rememberImageDataUrl],
+  );
 
   const handleTablePress = useCallback((html: string) => {
     setSelectedTableHtml(html);
@@ -1049,7 +1090,19 @@ const FoliateViewer: React.FC<{
       try {
         const { src, cfi, alt } = imageList[newIndex]!;
         const selection = ++imageSelectionRef.current;
-        const dataUrl = await convertBlobUrlToDataUrl(src);
+        const cached = imageDataUrlCacheRef.current.get(src);
+        const dataUrl = cached ?? (await convertBlobUrlToDataUrl(src));
+        rememberImageDataUrl(src, dataUrl);
+        if (selection !== imageSelectionRef.current) return;
+        const prevItem = newIndex > 0 ? imageList[newIndex - 1] : undefined;
+        setPreviousImageSrc(
+          prevItem ? (imageDataUrlCacheRef.current.get(prevItem.src) ?? null) : null,
+        );
+        setNextImageSrc(selectedImage);
+        setPreviousImageRenderStyle(
+          prevItem ? captureImageRenderStyle(viewRef.current, prevItem.src) : null,
+        );
+        setNextImageRenderStyle(selectedImageRenderStyle);
         setSelectedImage(dataUrl);
         setSelectedImageAlt(alt);
         // Read the page's rendering before the jump, so the new image never
@@ -1066,7 +1119,7 @@ const FoliateViewer: React.FC<{
         console.error('Failed to load previous image:', error);
       }
     }
-  }, [currentImageIndex, imageList]);
+  }, [currentImageIndex, imageList, rememberImageDataUrl, selectedImage, selectedImageRenderStyle]);
 
   const handleNextImage = useCallback(async () => {
     if (currentImageIndex < imageList.length - 1 && imageList.length > 0) {
@@ -1075,7 +1128,17 @@ const FoliateViewer: React.FC<{
       try {
         const { src, cfi, alt } = imageList[newIndex]!;
         const selection = ++imageSelectionRef.current;
-        const dataUrl = await convertBlobUrlToDataUrl(src);
+        const cached = imageDataUrlCacheRef.current.get(src);
+        const dataUrl = cached ?? (await convertBlobUrlToDataUrl(src));
+        rememberImageDataUrl(src, dataUrl);
+        if (selection !== imageSelectionRef.current) return;
+        const nextItem = newIndex < imageList.length - 1 ? imageList[newIndex + 1] : undefined;
+        setPreviousImageSrc(selectedImage);
+        setNextImageSrc(nextItem ? (imageDataUrlCacheRef.current.get(nextItem.src) ?? null) : null);
+        setPreviousImageRenderStyle(selectedImageRenderStyle);
+        setNextImageRenderStyle(
+          nextItem ? captureImageRenderStyle(viewRef.current, nextItem.src) : null,
+        );
         setSelectedImage(dataUrl);
         setSelectedImageAlt(alt);
         // Read the page's rendering before the jump, so the new image never
@@ -1092,16 +1155,78 @@ const FoliateViewer: React.FC<{
         console.error('Failed to load next image:', error);
       }
     }
-  }, [currentImageIndex, imageList]);
+  }, [currentImageIndex, imageList, rememberImageDataUrl, selectedImage, selectedImageRenderStyle]);
 
   const handleCloseImage = useCallback(() => {
     imageSelectionRef.current += 1;
+    imageDataUrlCacheRef.current.clear();
     setSelectedImage(null);
+    setPreviousImageSrc(null);
+    setNextImageSrc(null);
     setSelectedImageAlt('');
     setSelectedImageRenderStyle(null);
+    setPreviousImageRenderStyle(null);
+    setNextImageRenderStyle(null);
     setImageList([]);
     setCurrentImageIndex(0);
   }, []);
+
+  // Preload adjacent images while the viewer is open so continuous horizontal
+  // swipes reveal the previous/next image immediately instead of blank space.
+  useEffect(() => {
+    if (!selectedImage || imageList.length <= 1) {
+      setPreviousImageSrc(null);
+      setNextImageSrc(null);
+      setPreviousImageRenderStyle(null);
+      setNextImageRenderStyle(null);
+      return;
+    }
+
+    let cancelled = false;
+    const prevItem = currentImageIndex > 0 ? imageList[currentImageIndex - 1] : undefined;
+    const nextItem =
+      currentImageIndex < imageList.length - 1 ? imageList[currentImageIndex + 1] : undefined;
+
+    setPreviousImageRenderStyle(
+      prevItem ? captureImageRenderStyle(viewRef.current, prevItem.src) : null,
+    );
+    setNextImageRenderStyle(
+      nextItem ? captureImageRenderStyle(viewRef.current, nextItem.src) : null,
+    );
+
+    const preload = async (
+      item: DocumentImage | undefined,
+      setter: React.Dispatch<React.SetStateAction<string | null>>,
+    ) => {
+      if (!item) {
+        setter(null);
+        return;
+      }
+      const cached = imageDataUrlCacheRef.current.get(item.src);
+      if (cached) {
+        setter(cached);
+        return;
+      }
+      try {
+        const dataUrl = await convertBlobUrlToDataUrl(item.src);
+        rememberImageDataUrl(item.src, dataUrl);
+        if (!cancelled) {
+          setter(dataUrl);
+        }
+      } catch {
+        if (!cancelled) {
+          setter(null);
+        }
+      }
+    };
+
+    void preload(prevItem, setPreviousImageSrc);
+    void preload(nextItem, setNextImageSrc);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedImage, currentImageIndex, imageList, rememberImageDataUrl]);
 
   useOpenMediaEvent(bookKey, handleImagePress, handleTablePress);
 
@@ -1748,6 +1873,10 @@ const FoliateViewer: React.FC<{
         <ImageViewer
           gridInsets={gridInsets}
           src={selectedImage}
+          previousSrc={previousImageSrc}
+          nextSrc={nextImageSrc}
+          previousRenderStyle={previousImageRenderStyle}
+          nextRenderStyle={nextImageRenderStyle}
           caption={selectedImageAlt}
           renderStyle={selectedImageRenderStyle}
           onClose={handleCloseImage}

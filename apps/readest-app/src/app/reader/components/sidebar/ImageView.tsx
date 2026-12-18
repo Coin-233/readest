@@ -155,7 +155,22 @@ const ImageView: React.FC<{
 
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const [viewerSrc, setViewerSrc] = useState<string | null>(null);
+  const [viewerPrevSrc, setViewerPrevSrc] = useState<string | null>(null);
+  const [viewerNextSrc, setViewerNextSrc] = useState<string | null>(null);
   const viewerSelectionRef = useRef(0);
+  const viewerDataUrlCacheRef = useRef<Map<string, string>>(new Map());
+
+  const rememberViewerDataUrl = useCallback((imageId: string, dataUrl: string) => {
+    const cache = viewerDataUrlCacheRef.current;
+    cache.delete(imageId);
+    cache.set(imageId, dataUrl);
+    if (cache.size > 10) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) {
+        cache.delete(oldestKey);
+      }
+    }
+  }, []);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const osRootRef = useRef<HTMLDivElement | null>(null);
@@ -215,8 +230,11 @@ const ImageView: React.FC<{
 
   useEffect(() => {
     viewerSelectionRef.current += 1;
+    viewerDataUrlCacheRef.current.clear();
     setViewerIndex(null);
     setViewerSrc(null);
+    setViewerPrevSrc(null);
+    setViewerNextSrc(null);
 
     const cached = getCachedBookImages(bookDoc);
     if (cached) {
@@ -261,23 +279,90 @@ const ImageView: React.FC<{
       const item = images[index];
       if (!item) return;
       const selectionId = ++viewerSelectionRef.current;
+      const prevItem = index > 0 ? images[index - 1] : undefined;
+      const nextItem = index < images.length - 1 ? images[index + 1] : undefined;
+      const cachedCurrent = viewerDataUrlCacheRef.current.get(item.id);
+
       setViewerIndex(index);
+      if (cachedCurrent) {
+        setViewerSrc(cachedCurrent);
+        setViewerPrevSrc(
+          prevItem ? (viewerDataUrlCacheRef.current.get(prevItem.id) ?? null) : null,
+        );
+        setViewerNextSrc(
+          nextItem ? (viewerDataUrlCacheRef.current.get(nextItem.id) ?? null) : null,
+        );
+        return;
+      }
+
       const dataUrl = await loadBookImageDataUrl(bookKey, item);
       if (selectionId !== viewerSelectionRef.current) return;
       if (dataUrl) {
+        rememberViewerDataUrl(item.id, dataUrl);
         setViewerSrc(dataUrl);
+        setViewerPrevSrc(
+          prevItem ? (viewerDataUrlCacheRef.current.get(prevItem.id) ?? null) : null,
+        );
+        setViewerNextSrc(
+          nextItem ? (viewerDataUrlCacheRef.current.get(nextItem.id) ?? null) : null,
+        );
       } else {
         setViewerIndex(null);
       }
     },
-    [bookKey, images],
+    [bookKey, images, rememberViewerDataUrl],
   );
 
   const handleCloseViewer = useCallback(() => {
     viewerSelectionRef.current += 1;
+    viewerDataUrlCacheRef.current.clear();
     setViewerIndex(null);
     setViewerSrc(null);
+    setViewerPrevSrc(null);
+    setViewerNextSrc(null);
   }, []);
+
+  useEffect(() => {
+    if (viewerIndex === null || !viewerSrc) {
+      setViewerPrevSrc(null);
+      setViewerNextSrc(null);
+      return;
+    }
+
+    let cancelled = false;
+    const prevItem = viewerIndex > 0 ? images[viewerIndex - 1] : undefined;
+    const nextItem = viewerIndex < images.length - 1 ? images[viewerIndex + 1] : undefined;
+
+    const preload = async (
+      item: BookImageItem | undefined,
+      setter: React.Dispatch<React.SetStateAction<string | null>>,
+    ) => {
+      if (!item) {
+        setter(null);
+        return;
+      }
+      const cached = viewerDataUrlCacheRef.current.get(item.id);
+      if (cached) {
+        setter(cached);
+        return;
+      }
+      const dataUrl = await loadBookImageDataUrl(bookKey, item);
+      if (cancelled) return;
+      if (dataUrl) {
+        rememberViewerDataUrl(item.id, dataUrl);
+        setter(dataUrl);
+      } else {
+        setter(null);
+      }
+    };
+
+    void preload(prevItem, setViewerPrevSrc);
+    void preload(nextItem, setViewerNextSrc);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [bookKey, images, viewerIndex, viewerSrc, rememberViewerDataUrl]);
 
   const handlePrevious = useCallback(() => {
     if (viewerIndex !== null && viewerIndex > 0) {
@@ -381,6 +466,8 @@ const ImageView: React.FC<{
           <ImageViewer
             gridInsets={safeAreaInsets ?? ZERO_INSETS}
             src={viewerSrc}
+            previousSrc={viewerPrevSrc}
+            nextSrc={viewerNextSrc}
             caption={viewerCaption}
             onClose={handleCloseViewer}
             onPrevious={viewerIndex > 0 ? handlePrevious : undefined}

@@ -161,6 +161,8 @@ it('does not paint the next image with the previous image style while the book j
 
   await act(() => gallery.pressImage!('blob:flourish'));
   expect(gallery.viewer?.renderStyle?.filter).toBe('invert(100%)');
+  await waitFor(() => expect(gallery.viewer?.nextSrc).toBe('data:blob:ornament'));
+  expect(gallery.viewer?.previousSrc).toBeNull();
 
   let land = () => {};
   gallery.jump = new Promise<void>((resolve) => {
@@ -171,6 +173,8 @@ it('does not paint the next image with the previous image style while the book j
     next = gallery.viewer!.onNext!() as unknown as Promise<void>;
   });
   expect(gallery.viewer?.src).toBe('data:blob:ornament');
+  expect(gallery.viewer?.previousSrc).toBe('data:blob:flourish');
+  expect(gallery.viewer?.nextSrc).toBeNull();
   expect(gallery.viewer?.renderStyle?.filter).not.toBe('invert(100%)');
 
   await act(async () => {

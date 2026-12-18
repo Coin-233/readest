@@ -717,4 +717,175 @@ describe('ImageViewer touch gestures', () => {
     expect(img.style.transform).toContain('scale(1)');
     expect(img.style.transform).toContain('translate(0px, 0px)');
   });
+
+  it('renders adjacent slides continuously during horizontal swipe before release', () => {
+    const onNext = vi.fn();
+    const onPrevious = vi.fn();
+    const { container, rerender } = render(
+      <ImageViewer
+        src='blob:image-2'
+        previousSrc='blob:image-1'
+        nextSrc='blob:image-3'
+        onPrevious={onPrevious}
+        onNext={onNext}
+        onClose={vi.fn()}
+        gridInsets={gridInsets}
+      />,
+    );
+    const viewer = container.querySelector('[aria-label="Image viewer"]') as HTMLElement;
+    viewer.getBoundingClientRect = () =>
+      ({
+        width: 400,
+        height: 600,
+        top: 0,
+        left: 0,
+        right: 400,
+        bottom: 600,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const prevSlide = container.querySelector(
+      '[data-testid="image-viewer-prev-slide"]',
+    ) as HTMLElement;
+    const nextSlide = container.querySelector(
+      '[data-testid="image-viewer-next-slide"]',
+    ) as HTMLElement;
+    const track = container.querySelector('[data-testid="image-viewer-track"]') as HTMLElement;
+    expect(prevSlide.querySelector('img')?.getAttribute('src')).toBe('blob:image-1');
+    expect(nextSlide.querySelector('img')?.getAttribute('src')).toBe('blob:image-3');
+
+    // Drag left 140px without releasing: track translates continuously so next slide is visible
+    fireEvent.touchStart(viewer, {
+      touches: [touchPoint(260, 200)],
+      changedTouches: [touchPoint(260, 200)],
+    });
+    fireEvent.touchMove(viewer, {
+      touches: [touchPoint(120, 200)],
+      changedTouches: [touchPoint(120, 200)],
+    });
+    expect(track.style.transform).toContain('translate3d(-140px, 0px, 0)');
+    expect(track.style.transition).toBe('none');
+    expect(onNext).not.toHaveBeenCalled();
+
+    // Release triggers onNext and glides toward the next slide pitch (-424px)
+    fireEvent.touchEnd(viewer, {
+      touches: [],
+      changedTouches: [touchPoint(120, 200)],
+    });
+    expect(onNext).toHaveBeenCalledTimes(1);
+    expect(track.style.transform).toContain('translate3d(-424px, 0px, 0)');
+
+    // When parent updates src synchronously, FLIP positions the incoming slide at +284px without jump
+    rerender(
+      <ImageViewer
+        src='blob:image-3'
+        previousSrc='blob:image-2'
+        nextSrc={null}
+        onPrevious={onPrevious}
+        onClose={vi.fn()}
+        gridInsets={gridInsets}
+      />,
+    );
+    expect(track.style.transition).toBe('none');
+    expect(track.style.transform).toContain('translate3d(284px, 0px, 0)');
+  });
+
+  it('carries over horizontal pan past zoomed image edge into adjacent slide preview and switch', () => {
+    const onNext = vi.fn();
+    const { container } = render(
+      <ImageViewer
+        src='blob:image-1'
+        nextSrc='blob:image-2'
+        onNext={onNext}
+        onClose={vi.fn()}
+        gridInsets={gridInsets}
+      />,
+    );
+    const viewer = container.querySelector('[aria-label="Image viewer"]') as HTMLElement;
+    const img = container.querySelector('img') as HTMLImageElement;
+    const track = container.querySelector('[data-testid="image-viewer-track"]') as HTMLElement;
+
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true });
+    Object.defineProperty(img, 'naturalWidth', { value: 800, configurable: true });
+    Object.defineProperty(img, 'naturalHeight', { value: 800, configurable: true });
+    viewer.getBoundingClientRect = () =>
+      ({
+        width: 400,
+        height: 400,
+        top: 0,
+        left: 0,
+        right: 400,
+        bottom: 400,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    act(() => {
+      fireEvent.load(img);
+    });
+
+    // Double-click center zooms to 2x at position (0, 0) (fitSize 400x400 -> 800x800, maxX = 200)
+    fireEvent.doubleClick(img, { clientX: 200, clientY: 200 });
+    expect(img.style.transform).toContain('scale(2)');
+
+    // First pan 150px left (within maxX=200): purely pans, track stays at 0
+    swipe(viewer, { x: 300, y: 200 }, { x: 150, y: 200 });
+    expect(onNext).not.toHaveBeenCalled();
+    expect(track.style.transform).toBe('');
+
+    // Now drag another 180px left (50px to reach edge -200, then 130px overscroll past edge)
+    fireEvent.touchStart(viewer, {
+      touches: [touchPoint(300, 200)],
+      changedTouches: [touchPoint(300, 200)],
+    });
+    fireEvent.touchMove(viewer, {
+      touches: [touchPoint(120, 200)],
+      changedTouches: [touchPoint(120, 200)],
+    });
+    // Overscroll past deadzone (130 - 10 = 120px) slides track left to reveal next image
+    expect(track.style.transform).toContain('translate3d(-120px, 0px, 0)');
+    expect(onNext).not.toHaveBeenCalled();
+
+    // Release past threshold triggers onNext
+    fireEvent.touchEnd(viewer, {
+      touches: [],
+      changedTouches: [touchPoint(120, 200)],
+    });
+    expect(onNext).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides adjacent slides while swiping down to dismiss', () => {
+    const { container } = render(
+      <ImageViewer
+        src='blob:image-2'
+        previousSrc='blob:image-1'
+        nextSrc='blob:image-3'
+        onPrevious={vi.fn()}
+        onNext={vi.fn()}
+        onClose={vi.fn()}
+        gridInsets={gridInsets}
+      />,
+    );
+    const viewer = container.querySelector('[aria-label="Image viewer"]') as HTMLElement;
+    const prevSlide = container.querySelector(
+      '[data-testid="image-viewer-prev-slide"]',
+    ) as HTMLElement;
+    const nextSlide = container.querySelector(
+      '[data-testid="image-viewer-next-slide"]',
+    ) as HTMLElement;
+
+    fireEvent.touchStart(viewer, {
+      touches: [touchPoint(200, 150)],
+      changedTouches: [touchPoint(200, 150)],
+    });
+    fireEvent.touchMove(viewer, {
+      touches: [touchPoint(200, 240)],
+      changedTouches: [touchPoint(200, 240)],
+    });
+
+    expect(prevSlide.style.visibility).toBe('hidden');
+    expect(nextSlide.style.visibility).toBe('hidden');
+  });
 });

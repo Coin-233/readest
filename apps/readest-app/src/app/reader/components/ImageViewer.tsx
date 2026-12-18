@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
 import { IoChevronBack, IoChevronForward } from 'react-icons/io5';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useKeyDownActions } from '@/hooks/useKeyDownActions';
@@ -23,6 +23,11 @@ import { ImageMenu } from './ImageContextMenu';
 interface ImageViewerProps {
   gridInsets: Insets;
   src: string | null;
+  // Adjacent images for continuous horizontal swipe transitions on touch devices.
+  previousSrc?: string | null;
+  nextSrc?: string | null;
+  previousRenderStyle?: ImageRenderStyle | null;
+  nextRenderStyle?: ImageRenderStyle | null;
   // The image's description (its `alt` text), shown over the zoomed image when
   // the book provides one (#5232).
   caption?: string;
@@ -62,11 +67,55 @@ const SWIPE_Y_FLICK_VELOCITY = 0.45; // px/ms
 const DOUBLE_TAP_DELAY_MS = 300;
 const DOUBLE_TAP_MAX_DIST_PX = 30;
 const CLICK_SUPPRESS_AFTER_GESTURE_MS = 300;
+const SLIDE_GAP_PX = 24;
+const SWIPE_SETTLE_TRANSITION = 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)';
+const SWIPE_FALLBACK_RESET_MS = 320;
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+const parseTranslateX = (transform: string): number | null => {
+  if (!transform || transform === 'none') return null;
+  const matrix2d = /^matrix\(([^)]+)\)$/.exec(transform);
+  if (matrix2d) {
+    const parts = matrix2d[1]!.split(',').map((v) => Number.parseFloat(v.trim()));
+    return Number.isFinite(parts[4]) ? parts[4]! : null;
+  }
+  const matrix3d = /^matrix3d\(([^)]+)\)$/.exec(transform);
+  if (matrix3d) {
+    const parts = matrix3d[1]!.split(',').map((v) => Number.parseFloat(v.trim()));
+    return Number.isFinite(parts[12]) ? parts[12]! : null;
+  }
+  return null;
+};
+
+const buildAdjacentImageStyle = (
+  style?: ImageRenderStyle | null,
+): React.CSSProperties | undefined => {
+  if (!style) return undefined;
+  const filter = style.filter?.replace(/url\([^)]*readest-white-transparent[^)]*\)/, '').trim();
+  const plate = isLightColor(style.plate) === true ? style.plate : null;
+  if ((!filter || filter === 'none') && !plate) return undefined;
+  return {
+    ...(filter && filter !== 'none' ? { filter } : {}),
+    ...(plate ? { backgroundColor: plate } : {}),
+  };
+};
 
 type TouchGestureMode = 'none' | 'pending' | 'swipe-x' | 'swipe-y' | 'pan' | 'pinch';
 
+interface PendingSwipeTransition {
+  direction: 'next' | 'prev';
+  fromSrc: string | null;
+  releaseOffsetX: number;
+  pitch: number;
+}
+
 const ImageViewer: React.FC<ImageViewerProps> = ({
   src,
+  previousSrc,
+  nextSrc,
+  previousRenderStyle,
+  nextRenderStyle,
   caption,
   renderStyle,
   onClose,
@@ -104,6 +153,7 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
   const [renderScale, setRenderScale] = useState(1);
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [swipeOffset, setSwipeOffset] = useState({ x: 0, y: 0 });
+  const [suppressTrackTransition, setSuppressTrackTransition] = useState(false);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isWheelZooming, setIsWheelZooming] = useState(false);
@@ -116,6 +166,8 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
   scaleRef.current = scale;
   const positionRef = useRef(position);
   positionRef.current = position;
+  const swipeOffsetRef = useRef(swipeOffset);
+  swipeOffsetRef.current = swipeOffset;
   const dragStart = useRef({ x: 0, y: 0 });
   const wasDragging = useRef(false);
   const lastGestureEndTimeRef = useRef(0);
@@ -125,6 +177,11 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     startX: number;
     startY: number;
     startTime: number;
+    lastSampleX: number;
+    lastSampleTime: number;
+    recentVelocityX: number | null;
+    edgeCarryoverActive: boolean;
+    lockedPanY: number;
     pinchStartDistance: number;
     pinchStartScale: number;
     pinchStartPos: { x: number; y: number };
@@ -134,15 +191,25 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     startX: 0,
     startY: 0,
     startTime: 0,
+    lastSampleX: 0,
+    lastSampleTime: 0,
+    recentVelocityX: null,
+    edgeCarryoverActive: false,
+    lockedPanY: 0,
     pinchStartDistance: 0,
     pinchStartScale: 1,
     pinchStartPos: { x: 0, y: 0 },
     pinchStartMid: { x: 0, y: 0 },
   });
   const containerRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const zoomLabelTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wheelZoomEndTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const swipeFallbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flipRafRef = useRef<number | null>(null);
+  const flipInnerRafRef = useRef<number | null>(null);
+  const pendingSwipeTransitionRef = useRef<PendingSwipeTransition | null>(null);
   // Suppresses the transform transition for the render that commits a zoom
   // into the layout size: that render swaps layout size and transform in the
   // same frame, and animating the transform part would wobble the image.
@@ -174,22 +241,87 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
   // The page's filter, copied below, names its definition by id.
   useEffect(() => mountDarkMonochromeFilter(document, themeCode.fg), [themeCode.fg]);
 
+  const cancelSwipeAnimations = useCallback(() => {
+    if (swipeFallbackTimeoutRef.current) {
+      clearTimeout(swipeFallbackTimeoutRef.current);
+      swipeFallbackTimeoutRef.current = null;
+    }
+    if (flipRafRef.current !== null) {
+      cancelAnimationFrame(flipRafRef.current);
+      flipRafRef.current = null;
+    }
+    if (flipInnerRafRef.current !== null) {
+      cancelAnimationFrame(flipInnerRafRef.current);
+      flipInnerRafRef.current = null;
+    }
+  }, []);
+
   // A cached image can already be decoded before the load event would fire, and
   // rotating the device or resizing the window changes the fit size. Reset zoom
   // and pan when switching to another image so the next image opens cleanly.
-  useEffect(() => {
+  // When the switch came from a horizontal swipe, preserve the incoming image's
+  // on-screen position for one frame (FLIP) and let it glide smoothly to 0.
+  useIsomorphicLayoutEffect(() => {
     setScale(1);
     scaleRef.current = 1;
     setPosition({ x: 0, y: 0 });
     positionRef.current = { x: 0, y: 0 };
-    setSwipeOffset({ x: 0, y: 0 });
     setPixelPerfectScale(null);
     setFitSize(null);
     setRenderScale(1);
     measureFit();
+
+    const pending = pendingSwipeTransitionRef.current;
+    if (pending && pending.fromSrc !== src) {
+      pendingSwipeTransitionRef.current = null;
+      cancelSwipeAnimations();
+
+      const computedX = trackRef.current
+        ? parseTranslateX(window.getComputedStyle(trackRef.current).transform)
+        : null;
+      const liveX = computedX ?? pending.releaseOffsetX;
+      const rawFlipX = pending.direction === 'next' ? liveX + pending.pitch : liveX - pending.pitch;
+      const flipOffsetX =
+        pending.direction === 'next'
+          ? Math.max(0, Math.min(pending.pitch, rawFlipX))
+          : Math.min(0, Math.max(-pending.pitch, rawFlipX));
+
+      if (Math.abs(flipOffsetX) > 2) {
+        setSuppressTrackTransition(true);
+        swipeOffsetRef.current = { x: flipOffsetX, y: 0 };
+        setSwipeOffset({ x: flipOffsetX, y: 0 });
+        flipRafRef.current = requestAnimationFrame(() => {
+          flipRafRef.current = null;
+          flipInnerRafRef.current = requestAnimationFrame(() => {
+            flipInnerRafRef.current = null;
+            setSuppressTrackTransition(false);
+            swipeOffsetRef.current = { x: 0, y: 0 };
+            setSwipeOffset({ x: 0, y: 0 });
+          });
+        });
+      } else {
+        setSuppressTrackTransition(true);
+        swipeOffsetRef.current = { x: 0, y: 0 };
+        setSwipeOffset({ x: 0, y: 0 });
+        flipRafRef.current = requestAnimationFrame(() => {
+          flipRafRef.current = null;
+          setSuppressTrackTransition(false);
+        });
+      }
+      return;
+    }
+
+    cancelSwipeAnimations();
+    pendingSwipeTransitionRef.current = null;
+    setSuppressTrackTransition(false);
+    swipeOffsetRef.current = { x: 0, y: 0 };
+    setSwipeOffset({ x: 0, y: 0 });
+  }, [src, measureFit, cancelSwipeAnimations]);
+
+  useEffect(() => {
     window.addEventListener('resize', measureFit);
     return () => window.removeEventListener('resize', measureFit);
-  }, [src, measureFit]);
+  }, [measureFit]);
 
   // Commit a settled zoom into the layout size (see the `fitSize` note). The
   // commit is clamped to 1:1 with the image's resolution — beyond that the
@@ -357,8 +489,9 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
       if (wheelZoomEndTimeoutRef.current) {
         clearTimeout(wheelZoomEndTimeoutRef.current);
       }
+      cancelSwipeAnimations();
     };
-  }, []);
+  }, [cancelSwipeAnimations]);
 
   const handleWheel = (e: React.WheelEvent) => {
     // Only zoom when Ctrl/Cmd is pressed for consistency with browser behavior
@@ -435,19 +568,30 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     };
   }, [isDragging]);
 
-  const clampPosition = useCallback(
-    (pos: { x: number; y: number }, targetScale: number) => {
-      if (targetScale <= 1) return { x: 0, y: 0 };
+  const getPanBounds = useCallback(
+    (targetScale: number): { maxX: number; maxY: number } | null => {
+      if (targetScale <= 1) return { maxX: 0, maxY: 0 };
       const rect = containerRef.current?.getBoundingClientRect();
-      if (!fitSize || !rect?.width || !rect.height) return pos;
-      const maxX = Math.max(0, (fitSize.width * targetScale - rect.width) / 2);
-      const maxY = Math.max(0, (fitSize.height * targetScale - rect.height) / 2);
+      if (!fitSize || !rect?.width || !rect.height) return null;
       return {
-        x: Math.min(maxX, Math.max(-maxX, pos.x)),
-        y: Math.min(maxY, Math.max(-maxY, pos.y)),
+        maxX: Math.max(0, (fitSize.width * targetScale - rect.width) / 2),
+        maxY: Math.max(0, (fitSize.height * targetScale - rect.height) / 2),
       };
     },
     [fitSize],
+  );
+
+  const clampPosition = useCallback(
+    (pos: { x: number; y: number }, targetScale: number) => {
+      if (targetScale <= 1) return { x: 0, y: 0 };
+      const bounds = getPanBounds(targetScale);
+      if (!bounds) return pos;
+      return {
+        x: Math.min(bounds.maxX, Math.max(-bounds.maxX, pos.x)),
+        y: Math.min(bounds.maxY, Math.max(-bounds.maxY, pos.y)),
+      };
+    },
+    [getPanBounds],
   );
 
   const toggleDoubleTapZoom = (clientX: number, clientY: number) => {
@@ -486,16 +630,26 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
 
     const midX = (touch1.clientX + touch2.clientX) / 2 - rect.left - rect.width / 2;
     const midY = (touch1.clientY + touch2.clientY) / 2 - rect.top - rect.height / 2;
+    const now = Date.now();
     touchGestureRef.current = {
       mode: 'pinch',
       startX: midX,
       startY: midY,
-      startTime: Date.now(),
+      startTime: now,
+      lastSampleX: midX,
+      lastSampleTime: now,
+      recentVelocityX: null,
+      edgeCarryoverActive: false,
+      lockedPanY: positionRef.current.y,
       pinchStartDistance: distance,
       pinchStartScale: scaleRef.current,
       pinchStartPos: { ...positionRef.current },
       pinchStartMid: { x: midX, y: midY },
     };
+    cancelSwipeAnimations();
+    pendingSwipeTransitionRef.current = null;
+    setSuppressTrackTransition(false);
+    swipeOffsetRef.current = { x: 0, y: 0 };
     setSwipeOffset({ x: 0, y: 0 });
     setIsDragging(true);
     wasDragging.current = true;
@@ -506,6 +660,14 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     if (isTouchOnInteractiveChrome(e.target)) return;
     const touches = e.touches;
 
+    cancelSwipeAnimations();
+    pendingSwipeTransitionRef.current = null;
+    setSuppressTrackTransition(false);
+    if (swipeOffsetRef.current.x !== 0 || swipeOffsetRef.current.y !== 0) {
+      swipeOffsetRef.current = { x: 0, y: 0 };
+      setSwipeOffset({ x: 0, y: 0 });
+    }
+
     if (touches.length === 2) {
       initPinchGesture(touches);
       return;
@@ -514,13 +676,19 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     if (touches.length === 1) {
       const touch = touches[0];
       if (!touch) return;
+      const now = Date.now();
       wasDragging.current = false;
+      touchGestureRef.current.startX = touch.clientX;
+      touchGestureRef.current.startY = touch.clientY;
+      touchGestureRef.current.startTime = now;
+      touchGestureRef.current.lastSampleX = touch.clientX;
+      touchGestureRef.current.lastSampleTime = now;
+      touchGestureRef.current.recentVelocityX = null;
+      touchGestureRef.current.edgeCarryoverActive = false;
+      touchGestureRef.current.lockedPanY = positionRef.current.y;
 
       if (scaleRef.current > 1) {
         touchGestureRef.current.mode = 'pan';
-        touchGestureRef.current.startX = touch.clientX;
-        touchGestureRef.current.startY = touch.clientY;
-        touchGestureRef.current.startTime = Date.now();
         dragStart.current = {
           x: touch.clientX - positionRef.current.x,
           y: touch.clientY - positionRef.current.y,
@@ -528,9 +696,6 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
         setIsDragging(true);
       } else {
         touchGestureRef.current.mode = 'pending';
-        touchGestureRef.current.startX = touch.clientX;
-        touchGestureRef.current.startY = touch.clientY;
-        touchGestureRef.current.startTime = Date.now();
       }
     }
   };
@@ -601,19 +766,62 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     const touch = touches[0];
     if (!touch) return;
 
+    const now = Date.now();
+    const dt = now - gesture.lastSampleTime;
+    if (dt >= 16) {
+      gesture.recentVelocityX = (touch.clientX - gesture.lastSampleX) / dt;
+      gesture.lastSampleX = touch.clientX;
+      gesture.lastSampleTime = now;
+    }
+
     if (gesture.mode === 'pan' && scaleRef.current > 1) {
       const dx = touch.clientX - gesture.startX;
       const dy = touch.clientY - gesture.startY;
       if (Math.hypot(dx, dy) > 4) {
         wasDragging.current = true;
       }
-      const nextPos = clampPosition(
-        {
-          x: touch.clientX - dragStart.current.x,
-          y: touch.clientY - dragStart.current.y,
-        },
-        scaleRef.current,
-      );
+      const rawX = touch.clientX - dragStart.current.x;
+      const rawY = touch.clientY - dragStart.current.y;
+      const bounds = getPanBounds(scaleRef.current);
+
+      if (bounds) {
+        const clampedX = Math.min(bounds.maxX, Math.max(-bounds.maxX, rawX));
+        const overscrollX = rawX - clampedX;
+        const canCarryover = (overscrollX < 0 && !!onNext) || (overscrollX > 0 && !!onPrevious);
+
+        if (canCarryover) {
+          if (
+            !gesture.edgeCarryoverActive &&
+            Math.abs(overscrollX) > SWIPE_LOCK_PX &&
+            Math.abs(dx) >= Math.abs(dy)
+          ) {
+            gesture.edgeCarryoverActive = true;
+            gesture.lockedPanY = positionRef.current.y;
+          }
+
+          if (gesture.edgeCarryoverActive) {
+            const effectiveOffsetX =
+              overscrollX > 0
+                ? Math.max(0, overscrollX - SWIPE_LOCK_PX)
+                : Math.min(0, overscrollX + SWIPE_LOCK_PX);
+            if (effectiveOffsetX === 0) {
+              gesture.edgeCarryoverActive = false;
+            }
+            const clampedPos = { x: clampedX, y: gesture.lockedPanY };
+            positionRef.current = clampedPos;
+            setPosition(clampedPos);
+            swipeOffsetRef.current = { x: effectiveOffsetX, y: 0 };
+            setSwipeOffset({ x: effectiveOffsetX, y: 0 });
+            return;
+          }
+        } else if (gesture.edgeCarryoverActive) {
+          gesture.edgeCarryoverActive = false;
+          swipeOffsetRef.current = { x: 0, y: 0 };
+          setSwipeOffset({ x: 0, y: 0 });
+        }
+      }
+
+      const nextPos = clampPosition({ x: rawX, y: rawY }, scaleRef.current);
       positionRef.current = nextPos;
       setPosition(nextPos);
       return;
@@ -641,16 +849,87 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     if (gesture.mode === 'swipe-x') {
       const canNavigate = (dx < 0 && !!onNext) || (dx > 0 && !!onPrevious);
       const offsetX = canNavigate ? dx : Math.max(-80, Math.min(80, dx * 0.25));
+      swipeOffsetRef.current = { x: offsetX, y: 0 };
       setSwipeOffset({ x: offsetX, y: 0 });
     } else if (gesture.mode === 'swipe-y') {
-      setSwipeOffset({ x: 0, y: Math.max(0, dy) });
+      const offsetY = Math.max(0, dy);
+      swipeOffsetRef.current = { x: 0, y: offsetY };
+      setSwipeOffset({ x: 0, y: offsetY });
     }
   };
 
   const resetTouchState = () => {
     touchGestureRef.current.mode = 'none';
+    touchGestureRef.current.edgeCarryoverActive = false;
     setIsDragging(false);
+    swipeOffsetRef.current = { x: 0, y: 0 };
     setSwipeOffset({ x: 0, y: 0 });
+  };
+
+  const finishHorizontalSwipe = (offsetX: number, elapsed: number) => {
+    const gesture = touchGestureRef.current;
+    const absOffset = Math.abs(offsetX);
+    const containerWidth = containerRef.current?.getBoundingClientRect().width || window.innerWidth;
+    const distanceThreshold = Math.min(80, Math.max(SWIPE_X_MIN_PX, containerWidth * 0.2));
+    const avgVelocity = absOffset / elapsed;
+    const recentVelocity = gesture.recentVelocityX;
+    const flickTowardDirection =
+      recentVelocity !== null
+        ? (offsetX < 0 && recentVelocity <= -SWIPE_X_FLICK_VELOCITY) ||
+          (offsetX > 0 && recentVelocity >= SWIPE_X_FLICK_VELOCITY)
+        : avgVelocity >= SWIPE_X_FLICK_VELOCITY;
+    const triggered =
+      absOffset >= distanceThreshold || (absOffset >= SWIPE_X_FLICK_PX && flickTowardDirection);
+
+    const direction: 'next' | 'prev' | null =
+      triggered && offsetX < 0 && onNext
+        ? 'next'
+        : triggered && offsetX > 0 && onPrevious
+          ? 'prev'
+          : null;
+
+    gesture.mode = 'none';
+    gesture.edgeCarryoverActive = false;
+    setIsDragging(false);
+
+    if (!direction) {
+      swipeOffsetRef.current = { x: 0, y: 0 };
+      setSwipeOffset({ x: 0, y: 0 });
+      return;
+    }
+
+    const hasAdjacentSlide = direction === 'next' ? !!nextSrc : !!previousSrc;
+    const slidePitch = containerWidth + SLIDE_GAP_PX;
+
+    if (hasAdjacentSlide) {
+      pendingSwipeTransitionRef.current = {
+        direction,
+        fromSrc: src,
+        releaseOffsetX: offsetX,
+        pitch: slidePitch,
+      };
+      const targetOffsetX = direction === 'next' ? -slidePitch : slidePitch;
+      swipeOffsetRef.current = { x: targetOffsetX, y: 0 };
+      setSwipeOffset({ x: targetOffsetX, y: 0 });
+      cancelSwipeAnimations();
+      swipeFallbackTimeoutRef.current = setTimeout(() => {
+        swipeFallbackTimeoutRef.current = null;
+        if (pendingSwipeTransitionRef.current?.fromSrc === src) {
+          pendingSwipeTransitionRef.current = null;
+          swipeOffsetRef.current = { x: 0, y: 0 };
+          setSwipeOffset({ x: 0, y: 0 });
+        }
+      }, SWIPE_FALLBACK_RESET_MS);
+    } else {
+      swipeOffsetRef.current = { x: 0, y: 0 };
+      setSwipeOffset({ x: 0, y: 0 });
+    }
+
+    if (direction === 'next') {
+      handleNextImage();
+    } else {
+      handlePreviousImage();
+    }
   };
 
   const onTouchEnd = (e: React.TouchEvent) => {
@@ -660,6 +939,11 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     if (touches.length === 1) {
       const touch = touches[0];
       if (!touch) return;
+      gesture.edgeCarryoverActive = false;
+      if (swipeOffsetRef.current.x !== 0 || swipeOffsetRef.current.y !== 0) {
+        swipeOffsetRef.current = { x: 0, y: 0 };
+        setSwipeOffset({ x: 0, y: 0 });
+      }
       if (scaleRef.current > 1) {
         gesture.mode = 'pan';
         gesture.startX = touch.clientX;
@@ -685,24 +969,16 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     }
 
     if (mode === 'swipe-x' && changed) {
-      const dx = changed.clientX - gesture.startX;
-      const absDx = Math.abs(dx);
-      const velocity = absDx / elapsed;
-      const containerWidth =
-        containerRef.current?.getBoundingClientRect().width || window.innerWidth;
-      const distanceThreshold = Math.min(80, Math.max(SWIPE_X_MIN_PX, containerWidth * 0.2));
-      const triggered =
-        absDx >= distanceThreshold ||
-        (absDx >= SWIPE_X_FLICK_PX && velocity >= SWIPE_X_FLICK_VELOCITY);
+      const offsetX =
+        swipeOffsetRef.current.x !== 0
+          ? swipeOffsetRef.current.x
+          : changed.clientX - gesture.startX;
+      finishHorizontalSwipe(offsetX, elapsed);
+      return;
+    }
 
-      resetTouchState();
-      if (triggered) {
-        if (dx < 0 && onNext) {
-          handleNextImage();
-        } else if (dx > 0 && onPrevious) {
-          handlePreviousImage();
-        }
-      }
+    if (mode === 'pan' && swipeOffsetRef.current.x !== 0) {
+      finishHorizontalSwipe(swipeOffsetRef.current.x, elapsed);
       return;
     }
 
@@ -935,6 +1211,9 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
 
   const dismissScale = swipeOffset.y > 0 ? Math.max(0.8, 1 - swipeOffset.y / 600) : 1;
   const overlayOpacity = swipeOffset.y > 0 ? Math.max(0.15, 1 - swipeOffset.y / 400) : 1;
+  const prevSlideImgStyle = buildAdjacentImageStyle(previousRenderStyle);
+  const nextSlideImgStyle = buildAdjacentImageStyle(nextRenderStyle);
+  const hideAdjacentForDismiss = swipeOffset.y > 0;
 
   return (
     <>
@@ -1019,71 +1298,122 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
 
         <div
           role='none'
-          className={clsx(
-            'relative flex h-full w-full items-center justify-center overflow-hidden',
-          )}
-          style={{
-            transform:
-              swipeOffset.x !== 0 || swipeOffset.y !== 0
-                ? `translate3d(${swipeOffset.x}px, ${swipeOffset.y}px, 0) scale(${dismissScale})`
-                : undefined,
-            transition: isDragging ? 'none' : 'transform 0.2s ease-out',
-          }}
+          className='relative h-full w-full overflow-hidden'
           onClick={handleContainerClick}
         >
-          <img
-            role='none'
-            src={decodeURIComponent(src)}
-            ref={imageRef}
-            alt={caption || _('Zoomed')}
-            className='transform-gpu select-none object-contain'
-            draggable={false}
-            width={0}
-            height={0}
-            sizes='100vw'
-            onLoad={measureFit}
-            onClick={handleImageClick}
-            onMouseDown={handleImageMouseDown}
-            onDoubleClick={onDoubleClick}
-            onContextMenu={handleContextMenu}
+          <div
+            ref={trackRef}
+            data-testid='image-viewer-track'
+            className='relative flex h-full w-full items-center justify-center'
             style={{
-              // Reproduce what the page painted: its filter (less the white
-              // transparency), and the plate it filled the image's transparent
-              // area with. Without them a line drawing whose white background is
-              // alpha renders as dark ink on the dimmed backdrop (see
-              // `ImageRenderStyle`).
-              ...(imageFilter && imageFilter !== 'none' ? { filter: imageFilter } : {}),
-              ...(plate ? { backgroundColor: plate } : {}),
-              // Once measured, the layout size is explicit so committed zoom can
-              // grow it past the container (`flexShrink` keeps the centering
-              // flexbox from clamping it back to the container size).
-              ...(fitSize
-                ? {
-                    width: `${fitSize.width * renderScale}px`,
-                    height: `${fitSize.height * renderScale}px`,
-                    maxWidth: 'none',
-                    maxHeight: 'none',
-                  }
-                : { width: 'auto', height: 'auto', maxWidth: '100%', maxHeight: '100%' }),
-              flexShrink: 0,
-              transform: `scale(${scale / renderScale}) translate(${(position.x * renderScale) / scale}px, ${(position.y * renderScale) / scale}px)`,
-              // No transition during continuous gestures: the 0.05s ease made the
-              // image lag behind a moving pointer, which flickered on desktop
-              // (#4451). The same lag flickered a trackpad pinch (a rapid
-              // ctrl+wheel stream) on macOS (#4742). Keep the smoothing only for
-              // discrete zoom (buttons, double-click, keyboard) and suppress it
-              // for the render that commits a zoom into the layout size.
-              transition:
-                isDragging || isWheelZooming || commitJustApplied.current
-                  ? 'none'
-                  : 'transform 0.05s ease-out',
-              // Promote to a GPU layer so transform changes don't repaint the
-              // page (the `transform-gpu` class is overridden by this inline
-              // transform, so its hint is lost).
+              transform:
+                swipeOffset.x !== 0 || swipeOffset.y !== 0
+                  ? `translate3d(${swipeOffset.x}px, ${swipeOffset.y}px, 0) scale(${dismissScale})`
+                  : undefined,
+              transition: isDragging || suppressTrackTransition ? 'none' : SWIPE_SETTLE_TRANSITION,
               willChange: 'transform',
-              cursor: cursorStyle,
             }}
-          />
+          >
+            <div
+              className={clsx(
+                'relative flex h-full w-full shrink-0 items-center justify-center overflow-hidden',
+              )}
+            >
+              <img
+                role='none'
+                src={decodeURIComponent(src)}
+                ref={imageRef}
+                alt={caption || _('Zoomed')}
+                className='transform-gpu select-none object-contain'
+                draggable={false}
+                width={0}
+                height={0}
+                sizes='100vw'
+                onLoad={measureFit}
+                onClick={handleImageClick}
+                onMouseDown={handleImageMouseDown}
+                onDoubleClick={onDoubleClick}
+                onContextMenu={handleContextMenu}
+                style={{
+                  // Reproduce what the page painted: its filter (less the white
+                  // transparency), and the plate it filled the image's transparent
+                  // area with. Without them a line drawing whose white background is
+                  // alpha renders as dark ink on the dimmed backdrop (see
+                  // `ImageRenderStyle`).
+                  ...(imageFilter && imageFilter !== 'none' ? { filter: imageFilter } : {}),
+                  ...(plate ? { backgroundColor: plate } : {}),
+                  // Once measured, the layout size is explicit so committed zoom can
+                  // grow it past the container (`flexShrink` keeps the centering
+                  // flexbox from clamping it back to the container size).
+                  ...(fitSize
+                    ? {
+                        width: `${fitSize.width * renderScale}px`,
+                        height: `${fitSize.height * renderScale}px`,
+                        maxWidth: 'none',
+                        maxHeight: 'none',
+                      }
+                    : { width: 'auto', height: 'auto', maxWidth: '100%', maxHeight: '100%' }),
+                  flexShrink: 0,
+                  transform: `scale(${scale / renderScale}) translate(${(position.x * renderScale) / scale}px, ${(position.y * renderScale) / scale}px)`,
+                  // No transition during continuous gestures: the 0.05s ease made the
+                  // image lag behind a moving pointer, which flickered on desktop
+                  // (#4451). The same lag flickered a trackpad pinch (a rapid
+                  // ctrl+wheel stream) on macOS (#4742). Keep the smoothing only for
+                  // discrete zoom (buttons, double-click, keyboard) and suppress it
+                  // for the render that commits a zoom into the layout size.
+                  transition:
+                    isDragging || isWheelZooming || commitJustApplied.current
+                      ? 'none'
+                      : 'transform 0.05s ease-out',
+                  // Promote to a GPU layer so transform changes don't repaint the
+                  // page (the `transform-gpu` class is overridden by this inline
+                  // transform, so its hint is lost).
+                  willChange: 'transform',
+                  cursor: cursorStyle,
+                }}
+              />
+            </div>
+
+            {previousSrc && onPrevious && (
+              <div
+                aria-hidden='true'
+                data-testid='image-viewer-prev-slide'
+                className='pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden'
+                style={{
+                  transform: `translate3d(calc(-100% - ${SLIDE_GAP_PX}px), 0, 0)`,
+                  visibility: hideAdjacentForDismiss ? 'hidden' : undefined,
+                }}
+              >
+                <img
+                  src={decodeURIComponent(previousSrc)}
+                  alt=''
+                  draggable={false}
+                  className='max-h-full max-w-full select-none object-contain'
+                  style={prevSlideImgStyle}
+                />
+              </div>
+            )}
+
+            {nextSrc && onNext && (
+              <div
+                aria-hidden='true'
+                data-testid='image-viewer-next-slide'
+                className='pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden'
+                style={{
+                  transform: `translate3d(calc(100% + ${SLIDE_GAP_PX}px), 0, 0)`,
+                  visibility: hideAdjacentForDismiss ? 'hidden' : undefined,
+                }}
+              >
+                <img
+                  src={decodeURIComponent(nextSrc)}
+                  alt=''
+                  draggable={false}
+                  className='max-h-full max-w-full select-none object-contain'
+                  style={nextSlideImgStyle}
+                />
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Sibling of the click-to-close container above, so reading (or
