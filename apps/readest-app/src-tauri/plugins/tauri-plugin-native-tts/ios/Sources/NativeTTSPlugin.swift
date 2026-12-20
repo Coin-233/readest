@@ -72,11 +72,14 @@ struct PlayoutEnqueueArgs: Decodable {
 
 struct PlayoutControlArgs: Decodable {
   // 'start-session' | 'end-session' | 'abort' | 'pause' | 'resume' | 'set-rate'
-  // | 'load' | 'seek' | 'set-stream-auth' | 'clear-stream-auth'
+  // | 'load' | 'set-next' | 'seek' | 'set-stream-auth' | 'clear-stream-auth'
+  // | 'set-self-signed-streams'
   //
   // 'load' plays a long continuous file (Media Overlay narration) from `path`,
   // optionally seeking to `positionMs`. Unlike enqueue, it does not trim Edge
   // silence and does not delete the file — JS owns the staged temp path.
+  // 'set-next' sets `paths` to play in turn once `path`, the file playing,
+  // ends (audiobook tracks), replacing those set before.
   // 'seek' moves the playhead of the current item to `positionMs`.
   let action: String
   let rate: Double?
@@ -94,6 +97,9 @@ struct PlayoutControlArgs: Decodable {
   let allowSelfSignedCert: Bool?
   let loginUrl: String?
   let loginBody: String?
+  // 'set-next': the files to play next. 'set-self-signed-streams': the URL
+  // prefixes whose streams may present a self-signed certificate.
+  let paths: [String]?
 }
 
 // Serves bytes [start, end) of a local file to AVPlayer as if they were the
@@ -171,7 +177,9 @@ final class FileWindowLoader: NSObject, AVAssetResourceLoaderDelegate {
 }
 
 // Streams an http(s) track from a server that authenticates by request header
-// (BookOrbit's bearer, a reverse proxy's own auth), which AVPlayer cannot send.
+// (BookOrbit's bearer, a reverse proxy's own auth), which AVPlayer cannot send,
+// or that presents a self-signed certificate the user allowed, which AVPlayer
+// refuses (an Audiobookshelf server at an IP address, #8998).
 // The asset gets a private URL scheme and this delegate answers its reads with
 // ranged URLSession requests carrying the granted headers. They are read on
 // every request, so a token refreshed mid-track reaches the reads that follow
@@ -216,11 +224,23 @@ final class RemoteStreamLoader: NSObject, AVAssetResourceLoaderDelegate, URLSess
     current = nil
   }
 
+  // Streams that need no headers but may present a self-signed certificate:
+  // an Audiobookshelf track carries its token in the URL. Kept apart from the
+  // grant, so neither replaces the other. Each list replaces the last.
+  private static var selfSignedPrefixes: [String] = []
+
+  static func allowSelfSigned(_ prefixes: [String]) {
+    lock.lock()
+    defer { lock.unlock() }
+    selfSignedPrefixes = prefixes
+  }
+
   static func grant(for url: String) -> Grant? {
     lock.lock()
     defer { lock.unlock() }
-    guard let grant = current, url.hasPrefix(grant.prefix) else { return nil }
-    return grant
+    if let grant = current, url.hasPrefix(grant.prefix) { return grant }
+    guard let prefix = selfSignedPrefixes.first(where: { url.hasPrefix($0) }) else { return nil }
+    return Grant(prefix: prefix, headers: [:], allowSelfSignedCert: true, login: nil)
   }
 
   private static func renew(_ id: UUID, token: String) {
@@ -425,6 +445,8 @@ struct PlayoutEnqueueResponse: Encodable {
 
 struct PlayoutControlResponse: Encodable {
   let session: Int?
+  // 'set-next': whether `path` was still playing, so the files were set.
+  var armed: Bool? = nil
 }
 
 struct PlayoutPositionResponse: Encodable {
@@ -432,6 +454,10 @@ struct PlayoutPositionResponse: Encodable {
   let index: Int
   let positionMs: Double
   let playing: Bool
+  // The item the playlist ended on, once nothing is current.
+  let endedIndex: Int?
+  // The item that failed, once nothing is current.
+  let failedIndex: Int?
 }
 
 // MARK: - Command responses (camelCase, re-decoded by the Rust models)
@@ -1545,6 +1571,14 @@ class NativeTTSPlugin: Plugin, AVSpeechSynthesizerDelegate {
   }
   private var playoutItemFailedObserver: NSObjectProtocol?
   private var playoutItemStatusObserver: NSKeyValueObservation?
+  // Files to play in turn after the continuous one, without JS: the WebView
+  // is suspended under the screen lock while this player plays (#8686).
+  // Item indices count files since the last load, which is 0.
+  private var playoutNextPaths: [String] = []
+  // The item the playlist ended on.
+  private var playoutEndedIndex = -1
+  // The item that failed: JS may wake to it some tracks on.
+  private var playoutFailedIndex = -1
 
   @objc public func playout_control(_ invoke: Invoke) {
     do {
@@ -1615,6 +1649,13 @@ class NativeTTSPlugin: Plugin, AVSpeechSynthesizerDelegate {
             return
           }
           invoke.resolve(PlayoutControlResponse(session: self.playoutSession))
+        case "set-next":
+          // Only after the file JS knows of: the player may have moved on.
+          let current = self.playoutCurrentIndex >= 0 && self.playoutLoadedPath == args.path
+          if current {
+            self.playoutNextPaths = args.paths ?? []
+          }
+          invoke.resolve(PlayoutControlResponse(session: nil, armed: current))
         case "seek":
           let positionMs = args.positionMs ?? 0
           self.seekPlayout(toMs: positionMs)
@@ -1637,6 +1678,9 @@ class NativeTTSPlugin: Plugin, AVSpeechSynthesizerDelegate {
           invoke.resolve(PlayoutControlResponse(session: nil))
         case "clear-stream-auth":
           RemoteStreamLoader.revoke()
+          invoke.resolve(PlayoutControlResponse(session: nil))
+        case "set-self-signed-streams":
+          RemoteStreamLoader.allowSelfSigned(args.paths ?? [])
           invoke.resolve(PlayoutControlResponse(session: nil))
         default:
           invoke.reject("Unknown playout action: \(args.action)")
@@ -1709,7 +1753,8 @@ class NativeTTSPlugin: Plugin, AVSpeechSynthesizerDelegate {
   // blobs, paired local audiobooks) or a remote http(s) URL (Audiobookshelf
   // streaming) — AVPlayer streams HTTP URLs natively, and the `?token=`
   // query needs no header injection. A URL under a 'set-stream-auth' prefix
-  // (BookOrbit) does, and streams through RemoteStreamLoader. With `window`,
+  // (BookOrbit) does, and streams through RemoteStreamLoader, as does one
+  // under a 'set-self-signed-streams' prefix. With `window`,
   // AVPlayer reads that byte window of the local file instead. Returns false
   // if `path` is a malformed remote URL; callers must invoke.reject in that
   // case.
@@ -1726,6 +1771,9 @@ class NativeTTSPlugin: Plugin, AVSpeechSynthesizerDelegate {
     }
     playoutQueue.removeAll()
     playoutSessionEnded = false
+    playoutNextPaths.removeAll()
+    playoutEndedIndex = -1
+    playoutFailedIndex = -1
 
     // Same path already loaded: seek in place so paragraph handovers and
     // discontinuity seeks don't rebuild the item (audible glitch). Playback
@@ -1737,7 +1785,22 @@ class NativeTTSPlugin: Plugin, AVSpeechSynthesizerDelegate {
       seekPlayout(toMs: startMs)
       return true
     }
+    guard replaceContinuousItem(path: path, window: window) else { return false }
+    playoutCurrentIndex = 0
+    let startSec = max(0, startMs / 1000.0)
+    if startSec > 0 {
+      let time = CMTime(seconds: startSec, preferredTimescale: 600)
+      playoutPlayer?.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+    // Intentionally not auto-playing: Media Overlay JS calls resume after seek,
+    // matching HTMLAudioElement where load and play are separate steps.
+    emitPlayoutEvent("chunk-start", index: 0)
+    return true
+  }
 
+  // Makes `path` the current item, with its end and failure observers.
+  // Returns false if `path` is a malformed remote URL.
+  private func replaceContinuousItem(path: String, window: FileWindowLoader?) -> Bool {
     if playoutPlayer == nil {
       let player = AVPlayer()
       player.allowsExternalPlayback = false
@@ -1753,7 +1816,8 @@ class NativeTTSPlugin: Plugin, AVSpeechSynthesizerDelegate {
       let asset = AVURLAsset(url: url)
       asset.resourceLoader.setDelegate(window, queue: window.queue)
       playerItem = AVPlayerItem(asset: asset)
-    } else if path.hasPrefix("http://") || path.hasPrefix("https://") {
+    } else if path.range(of: "^https?://", options: [.regularExpression, .caseInsensitive]) != nil {
+      // Case-insensitive: a server address saved as "HTTPS://…" is still remote.
       guard let remote = URL(string: path) else { return false }
       if RemoteStreamLoader.grant(for: path) != nil,
         let routed = URL(string: "\(RemoteStreamLoader.scheme)://stream/\(UUID().uuidString)")
@@ -1795,16 +1859,7 @@ class NativeTTSPlugin: Plugin, AVSpeechSynthesizerDelegate {
       guard item.status == .failed else { return }
       DispatchQueue.main.async { self?.playoutContinuousFailed() }
     }
-    playoutCurrentIndex = 0
     playoutPlayer?.replaceCurrentItem(with: playerItem)
-    let startSec = max(0, startMs / 1000.0)
-    if startSec > 0 {
-      let time = CMTime(seconds: startSec, preferredTimescale: 600)
-      playoutPlayer?.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
-    }
-    // Intentionally not auto-playing: Media Overlay JS calls resume after seek,
-    // matching HTMLAudioElement where load and play are separate steps.
-    emitPlayoutEvent("chunk-start", index: 0)
     return true
   }
 
@@ -1816,6 +1871,24 @@ class NativeTTSPlugin: Plugin, AVSpeechSynthesizerDelegate {
   }
 
   private func playoutContinuousEnded() {
+    let ended = playoutCurrentIndex
+    if !playoutNextPaths.isEmpty {
+      // Play on into the next file here: JS may not run until the phone is
+      // unlocked, and reads where the player got to then.
+      let path = playoutNextPaths.removeFirst()
+      playoutLoadedPath = path
+      playoutCurrentIndex = ended + 1
+      guard replaceContinuousItem(path: path, window: nil) else {
+        playoutContinuousFailed()
+        return
+      }
+      if playoutStarted {
+        playoutPlayer?.rate = playoutRate
+      }
+      emitPlayoutEvent("item-ended", index: ended)
+      return
+    }
+    playoutEndedIndex = ended
     playoutCurrentIndex = -1
     // File exhausted; JS's waitUntil maps this to the 'ended' outcome.
     emitPlayoutEvent("ended", index: 0)
@@ -1823,6 +1896,7 @@ class NativeTTSPlugin: Plugin, AVSpeechSynthesizerDelegate {
 
   private func playoutContinuousFailed() {
     guard playoutLoadedPath != nil else { return }
+    if playoutCurrentIndex >= 0 { playoutFailedIndex = playoutCurrentIndex }
     playoutCurrentIndex = -1
     playoutPlayer?.pause()
     emitPlayoutEvent("error", index: 0)
@@ -1851,7 +1925,11 @@ class NativeTTSPlugin: Plugin, AVSpeechSynthesizerDelegate {
           positionMs: seconds.isFinite ? seconds * 1000.0 : 0,
           // Not `rate != 0`: the rate is set while a new item is still
           // opening, and a clock run from there gets ahead of the audio.
-          playing: self.playoutPlayer?.timeControlStatus == .playing
+          playing: self.playoutPlayer?.timeControlStatus == .playing,
+          endedIndex: self.playoutCurrentIndex < 0 && self.playoutEndedIndex >= 0
+            ? self.playoutEndedIndex : nil,
+          failedIndex: self.playoutCurrentIndex < 0 && self.playoutFailedIndex >= 0
+            ? self.playoutFailedIndex : nil
         ))
     }
   }
@@ -2003,6 +2081,9 @@ class NativeTTSPlugin: Plugin, AVSpeechSynthesizerDelegate {
       try? FileManager.default.removeItem(at: item.url)
     }
     playoutQueue.removeAll()
+    playoutNextPaths.removeAll()
+    playoutEndedIndex = -1
+    playoutFailedIndex = -1
     playoutCurrentIndex = -1
     playoutSessionEnded = false
     playoutPendingAdvance = false
