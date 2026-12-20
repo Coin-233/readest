@@ -7,6 +7,14 @@ fn main() {
         build_windows_thumbnail();
     }
 
+    // Gradle invokes Cargo again after the CLI builds the first ABI. Generate
+    // the embedded assets before rustc starts so they aren't newer than the
+    // library when Cargo checks it a second time.
+    let mut attributes = tauri_build::Attributes::new();
+    if target_os == "android" && !tauri_build::is_dev() {
+        attributes = attributes.codegen(tauri_build::CodegenContext::new());
+    }
+
     // Declare the app's own (non-plugin) commands in the ACL app manifest.
     // Since tauri 2.11, IPC from remote origins is always subject to ACL
     // resolution (upstream #15266); without a manifest the app commands have
@@ -17,8 +25,8 @@ fn main() {
     // With a manifest defined, LOCAL windows also resolve app commands
     // through the ACL, so capabilities/default.json must grant them too.
     // Keep this list in sync with the generate_handler! list in lib.rs.
-    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
-        tauri_build::AppManifest::new().commands(&[
+    tauri_build::try_build(
+        attributes.app_manifest(tauri_build::AppManifest::new().commands(&[
             "start_server",
             "download_file",
             "upload_file",
@@ -76,8 +84,8 @@ fn main() {
             "localsend_cancel_receive",
             "localsend_send_files",
             "localsend_cancel_send",
-        ]),
-    ))
+        ])),
+    )
     .expect("failed to run tauri-build");
 }
 
