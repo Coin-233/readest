@@ -105,6 +105,13 @@ vi.mock('@/utils/node', () => ({ createRejectFilter: vi.fn(() => () => 1) }));
 vi.mock('@/utils/lang', () => ({
   isValidLang: vi.fn(() => true),
   isCJKLang: vi.fn(() => false),
+  isSameLang: vi.fn((a?: string | null, b?: string | null) =>
+    Boolean(a && b && a.split('-')[0]!.toLowerCase() === b.split('-')[0]!.toLowerCase()),
+  ),
+  normalizedLangCode: vi.fn((lang?: string | null) =>
+    lang ? lang.split('-')[0]!.toLowerCase() : '',
+  ),
+  resolveSectionSpeechLang: vi.fn((declared?: string) => declared || 'en'),
 }));
 
 interface ViewOptions {

@@ -1,7 +1,7 @@
 import { getUserLocale } from '@/utils/misc';
 import { isSameLang } from '@/utils/lang';
 import { TTSCapabilities, TTSClient, TTSMessageEvent } from './TTSClient';
-import { parseSSMLMarks } from '@/utils/ssml';
+import { parseSSMLMarks, type ParseSSMLMarksOptions } from '@/utils/ssml';
 import { TTSGranularity, TTSMark, TTSVoice, TTSVoicesGroup } from './types';
 import { WEB_SPEECH_BLACKLISTED_VOICES } from './TTSData';
 import { TTSController } from './TTSController';
@@ -26,8 +26,9 @@ async function* speakWithMarks(
   setCurrentVoice: (voiceId: string) => void,
   setSpeakingLang: (lang: string) => void,
   dispatchSpeakMark: (mark: TTSMark) => void,
+  parseOptions?: ParseSSMLMarksOptions,
 ) {
-  const { marks } = parseSSMLMarks(ssml, primaryLang);
+  const { marks } = parseSSMLMarks(ssml, primaryLang, parseOptions);
   const synth = window.speechSynthesis;
   const utterance = new SpeechSynthesisUtterance();
   for (const mark of marks) {
@@ -178,6 +179,7 @@ export class WebSpeechClient implements TTSClient {
       (voiceId) => (this.#currentVoiceId = voiceId),
       (lang) => (this.#speakingLang = lang),
       (mark) => this.controller?.dispatchSpeakMark(mark),
+      this.controller?.getParseSSMLOptions?.(),
     )) {
       if (signal.aborted) {
         console.log('TTS aborted');

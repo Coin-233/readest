@@ -55,7 +55,7 @@ import {
 import VoiceList, { getVoiceLanguageName } from '@/components/tts/VoiceList';
 import { TTSUtils } from '@/services/tts/TTSUtils';
 import { getBookLanguages } from '@/utils/book';
-import { isSameLang } from '@/utils/lang';
+import { isSameLang, normalizedLangCode } from '@/utils/lang';
 import { PageInfo } from '@/types/book';
 import { TTSPlaybackInfo } from './usePlaybackInfo';
 import { useCountdownLabel } from './useCountdownLabel';
@@ -102,6 +102,7 @@ type TTSPlayerSheetProps = {
   bookKey: string;
   isOpen: boolean;
   ttsLang: string;
+  detectedLangs?: string[];
   isPlaying: boolean;
   hasTimeline: boolean;
   // Paired audiobook: the transport skips 30s forward / 15s back through the
@@ -165,6 +166,7 @@ const TTSPlayerSheet = ({
   bookKey,
   isOpen,
   ttsLang,
+  detectedLangs,
   isPlaying,
   hasTimeline,
   audioTransport,
@@ -251,9 +253,16 @@ const TTSPlayerSheet = ({
 
   const book = useBookData(bookKey)?.book;
   const voiceLanguages = useMemo(() => {
-    const languages = getBookLanguages(book).filter((lang) => !isSameLang(lang, ttsLang));
+    const seen = new Set<string>([normalizedLangCode(ttsLang)]);
+    const languages: string[] = [];
+    for (const lang of [...(detectedLangs ?? []), ...getBookLanguages(book)]) {
+      const code = normalizedLangCode(lang);
+      if (!code || seen.has(code) || isSameLang(lang, ttsLang)) continue;
+      seen.add(code);
+      languages.push(lang);
+    }
     return languages.length ? [ttsLang, ...languages] : [];
-  }, [book, ttsLang]);
+  }, [book, ttsLang, detectedLangs]);
   const sectionLabel = useMemo(() => {
     if (activeSectionIndex === null || activeSectionIndex < 0) {
       return progress?.sectionLabel;

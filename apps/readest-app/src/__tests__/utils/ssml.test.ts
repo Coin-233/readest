@@ -387,3 +387,39 @@ describe('truncateSSMLAfterMark', () => {
     expect(parseSSMLMarks(truncateSSMLAfterMark(ssml, '1')).marks).toHaveLength(2);
   });
 });
+
+describe('parseSSMLMarks with autoDetectLang', () => {
+  it('switches languages per sentence in a mixed Japanese/Chinese block tagged xml:lang="ja"', () => {
+    const ssml = ssmlWithLang(
+      'ja',
+      '<mark name="0"/>アークナイツ, ロッシ(エンドフィールド), ヤンデレ。' +
+        '<mark name="1"/>我的一切，皆为你在。' +
+        '<mark name="2"/>Hello world, welcome back!',
+    );
+    const { marks } = parseSSMLMarks(ssml, 'ja', { autoDetectLang: true });
+    expect(marks.map((m) => m.language)).toEqual(['ja', 'zh', 'en']);
+  });
+
+  it('uses sectionLang for short ambiguous headings when root xml:lang is stale', () => {
+    const ssml = ssmlWithLang('ja', '<mark name="0"/>六兔');
+    const { marks } = parseSSMLMarks(ssml, 'zh', {
+      autoDetectLang: true,
+      sectionLang: 'zh',
+      declaredDocLang: 'ja',
+    });
+    expect(marks[0]!.language).toBe('zh');
+  });
+
+  it('still respects explicit inline <lang> spans when autoDetectLang is enabled', () => {
+    const ssml = ssmlWithLang(
+      'ja',
+      '<mark name="0"/>我的一切，皆为你在。<lang xml:lang="fr"><mark name="1"/>Bonjour</lang>',
+    );
+    const { marks } = parseSSMLMarks(ssml, 'ja', {
+      autoDetectLang: true,
+      sectionLang: 'zh',
+      declaredDocLang: 'ja',
+    });
+    expect(marks.map((m) => m.language)).toEqual(['zh', 'fr']);
+  });
+});

@@ -75,6 +75,9 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
   const [ttsSkipInlineAnnotations, setTtsSkipInlineAnnotations] = useState(
     viewSettings.ttsSkipInlineAnnotations ?? false,
   );
+  const [ttsAutoDetectLang, setTtsAutoDetectLang] = useState(
+    viewSettings.ttsAutoDetectLang ?? true,
+  );
   const ttsHideTextAhead = viewSettings.ttsHideTextAhead ?? false;
   const [ttsHighlightStyle, setTtsHighlightStyle] = useState(
     viewSettings.ttsHighlightOptions.style,
@@ -104,6 +107,8 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
       >,
       ttsSkipInlineAnnotations: setTtsSkipInlineAnnotations,
     });
+    setTtsAutoDetectLang(true);
+    saveViewSettings(envConfig, bookKey, 'ttsAutoDetectLang', true, false, false);
     saveViewSettings(envConfig, bookKey, 'ttsHideTextAhead', false, false, false);
   };
 
@@ -149,6 +154,12 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ttsSkipInlineAnnotations]);
+
+  const handleAutoDetectLangChange = () => {
+    const next = !ttsAutoDetectLang;
+    setTtsAutoDetectLang(next);
+    saveViewSettings(envConfig, bookKey, 'ttsAutoDetectLang', next, false, false);
+  };
 
   const handleHideTextAheadChange = (next: boolean) => {
     saveViewSettings(envConfig, bookKey, 'ttsHideTextAhead', next, false, false);
@@ -292,8 +303,15 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
         data-setting-id='settings.tts.ttsHighlightStyle'
       />
 
-      {showInlineReadings && (
-        <BoxedList title={_('Speech')} data-setting-id='settings.tts.speech'>
+      <BoxedList title={_('Speech')} data-setting-id='settings.tts.speech'>
+        <SettingsSwitchRow
+          label={_('Auto-Detect Language')}
+          description={_('Automatically detect the language of each sentence and switch voices')}
+          checked={ttsAutoDetectLang}
+          onChange={handleAutoDetectLangChange}
+          data-setting-id='settings.tts.autoDetectLang'
+        />
+        {showInlineReadings && (
           <SettingsSwitchRow
             label={_('Skip Parenthetical Readings')}
             description={_('Do not speak readings or Hanja glosses in parentheses after a word')}
@@ -301,8 +319,8 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
             onChange={() => setTtsSkipInlineAnnotations(!ttsSkipInlineAnnotations)}
             data-setting-id='settings.tts.skipInlineAnnotations'
           />
-        </BoxedList>
-      )}
+        )}
+      </BoxedList>
 
       <BoxedList title={_('Media Info')} data-setting-id='settings.tts.mediaMetadata'>
         <SettingsRow label={_('Player Style')} data-setting-id='settings.tts.playerStyle'>

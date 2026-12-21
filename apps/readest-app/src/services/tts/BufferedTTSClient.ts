@@ -242,7 +242,11 @@ export class BufferedTTSClient implements TTSClient {
   };
 
   async *speak(ssml: string, signal: AbortSignal, preload = false) {
-    const { marks } = parseSSMLMarks(ssml, this.#primaryLang);
+    const { marks } = parseSSMLMarks(
+      ssml,
+      this.#primaryLang,
+      this.controller?.getParseSSMLOptions?.(),
+    );
 
     if (preload) {
       yield* this.#preload(marks, signal);

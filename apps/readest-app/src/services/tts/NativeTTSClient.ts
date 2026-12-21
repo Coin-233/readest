@@ -230,7 +230,11 @@ export class NativeTTSClient implements TTSClient {
   }
 
   async *speak(ssml: string, signal: AbortSignal, preload: boolean = false) {
-    const { marks } = parseSSMLMarks(ssml, this.#primaryLang);
+    const { marks } = parseSSMLMarks(
+      ssml,
+      this.#primaryLang,
+      this.controller?.getParseSSMLOptions?.(),
+    );
 
     for (const mark of marks) {
       if (!preload) this.controller?.dispatchSpeakMark(mark);
@@ -245,12 +249,13 @@ export class NativeTTSClient implements TTSClient {
   }
 
   async getVoiceIdFromLang(lang: string) {
+    const voices = await this.getAllVoices();
     const preferredVoiceId = TTSUtils.getPreferredVoice(this.name, lang);
-    const preferredVoice = this.#voices.find((v) => v.id === preferredVoiceId);
+    const preferredVoice = voices.find((v) => v.id === preferredVoiceId);
     const defaultVoice = preferredVoice
       ? preferredVoice
       : (await this.getVoices(lang))[0]?.voices[0] || null;
-    return defaultVoice?.id || '';
+    return defaultVoice?.id || this.#currentVoiceId || '';
   }
 
   async pause() {

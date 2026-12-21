@@ -611,6 +611,7 @@ export const DEFAULT_TTS_CONFIG: TTSConfig = {
   ttsMediaMetadata: 'sentence',
   ttsPlayerStyle: 'full',
   ttsSkipInlineAnnotations: false,
+  ttsAutoDetectLang: true,
   ttsPauseAfterSentence: false,
   ttsHideTextAhead: false,
 };

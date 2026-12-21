@@ -169,6 +169,7 @@ const TTSControl: React.FC<TTSControlProps> = ({ bookKey, gridInsets }) => {
           isOpen={showPlayerSheet}
           clientsReady={tts.ttsClientsInited}
           ttsLang={tts.ttsLang}
+          detectedLangs={tts.detectedLangs}
           isPlaying={tts.isPlaying}
           hasTimeline={hasTimeline}
           audioTransport={audioTransport}

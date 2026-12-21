@@ -157,5 +157,7 @@
   "Forward {{count}} Seconds_one": "Forward {{count}} Second",
   "Forward {{count}} Seconds_other": "Forward {{count}} Seconds",
   "{{count}} images_one": "{{count}} image",
-  "{{count}} images_other": "{{count}} images"
+  "{{count}} images_other": "{{count}} images",
+  "Auto-Detect Language": "Auto-Detect Language",
+  "Automatically detect the language of each sentence and switch voices": "Automatically detect the language of each sentence and switch voices"
 }

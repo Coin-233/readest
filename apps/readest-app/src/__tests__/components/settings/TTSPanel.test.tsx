@@ -284,6 +284,28 @@ describe('TTSPanel inline reading annotations', () => {
 
     expect(screen.queryByText('Skip Parenthetical Readings')).toBeNull();
   });
+
+  it('shows the auto-detect language switch enabled by default and persists toggles', async () => {
+    state.uiLocale = 'en-US';
+
+    render(<TTSPanel bookKey='book-1' onRegisterReset={vi.fn()} />);
+    const row = screen.getByText('Auto-Detect Language').closest('label')!;
+    const toggle = row.querySelector('input[type="checkbox"]') as HTMLInputElement;
+
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(saveViewSettings).toHaveBeenCalledWith(
+        {},
+        'book-1',
+        'ttsAutoDetectLang',
+        false,
+        false,
+        false,
+      ),
+    );
+  });
 });
 
 const encode = (part: object) => Buffer.from(JSON.stringify(part)).toString('base64url');

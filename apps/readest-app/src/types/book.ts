@@ -487,6 +487,9 @@ export interface TTSConfig {
   ttsMediaMetadata: TTSMediaMetadataMode;
   ttsPlayerStyle: TTSPlayerStyle;
   ttsSkipInlineAnnotations: boolean;
+  // Automatically detect the language of each section/sentence during Read Aloud
+  // and switch voices accordingly.
+  ttsAutoDetectLang?: boolean;
   // Sentence-by-sentence Read Aloud: pause after every sentence (#5233).
   ttsPauseAfterSentence: boolean;
   // Progressive reveal: mask unread text ahead of the active highlight.

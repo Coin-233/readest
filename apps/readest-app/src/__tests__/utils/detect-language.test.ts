@@ -1,7 +1,13 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
 
-import { detectLanguage, getPDFSpeechLang, LANGUAGE_SAMPLE_MAX_CHARS } from '@/utils/lang';
+import {
+  detectLanguage,
+  detectSpeechLang,
+  getPDFSpeechLang,
+  LANGUAGE_SAMPLE_MAX_CHARS,
+  resolveSectionSpeechLang,
+} from '@/utils/lang';
 
 describe('detectLanguage - Result Tests', () => {
   describe('English text detection', () => {
@@ -380,5 +386,66 @@ describe('detectLanguage - URLs and hashed file names (#7435)', () => {
       'It was the best of times, it was the worst of times, it was the age of wisdom, ' +
       'it was the age of foolishness, it was the epoch of belief.';
     expect(detectLanguage(englishWithLinks)).toBe('en');
+  });
+});
+
+describe('detectSpeechLang and resolveSectionSpeechLang (multilingual TTS)', () => {
+  it('detects Chinese sentences inside an EPUB that still declares xml:lang="ja"', () => {
+    expect(detectSpeechLang('小小尖牙为谁而猎', 'ja')).toBe('zh');
+    expect(detectSpeechLang('我的一切，皆为你在。', 'ja')).toBe('zh');
+    expect(detectSpeechLang('─────所以，你也愿意为我在吗？', 'ja')).toBe('zh');
+    expect(
+      detectSpeechLang('这是洛茜觉醒了束缚×独占的病娇，以及依赖×执着的病娇的短篇。', 'ja'),
+    ).toBe('zh');
+    expect(
+      detectSpeechLang(
+        '「我明白的。管理员是非常出色又温柔的人，所以会有很多人聚集过来……这些我都好好明白的。」',
+        'ja',
+      ),
+    ).toBe('zh');
+    expect(detectSpeechLang('「管、管理员……！？」', 'ja')).toBe('zh');
+  });
+
+  it('keeps genuine Japanese sentences and short Kanji headings as Japanese', () => {
+    expect(
+      detectSpeechLang(
+        'アークナイツ, 明日方舟, アークナイツ:エンドフィールド, 管理人, ロッシ(エンドフィールド), ヤンデレ',
+        'ja',
+      ),
+    ).toBe('ja');
+    expect(detectSpeechLang('これは日本語のテキストです。', 'zh')).toBe('ja');
+    expect(detectSpeechLang('第一章', 'ja')).toBe('ja');
+    expect(detectSpeechLang('管理人', 'ja')).toBe('ja');
+    expect(detectSpeechLang('依存', 'ja')).toBe('ja');
+  });
+
+  it('detects mixed non-CJK scripts and Latin-script sentences across fallbacks', () => {
+    expect(detectSpeechLang('안녕하세요, 반갑습니다.', 'zh')).toBe('ko');
+    expect(detectSpeechLang('Hello world, how are you today?', 'zh')).toBe('en');
+    expect(
+      detectSpeechLang(
+        'Ceci est un exemple de texte français pour tester la détection de langue.',
+        'en',
+      ),
+    ).toBe('fr');
+    expect(detectSpeechLang('Привет, как дела? Это русский текст.', 'en')).toBe('ru');
+    expect(detectSpeechLang('مرحبا بالعالم، هذه جملة عربية.', 'en')).toBe('ar');
+    expect(detectSpeechLang('สวัสดีครับ นี่คือข้อความภาษาไทย', 'en')).toBe('th');
+    expect(detectSpeechLang('שלום עולם', 'zh')).toBe('he');
+  });
+
+  it('does not flip Chinese text on a single stray kana or English brand word', () => {
+    expect(
+      detectSpeechLang('这是一个关于 TypeScript 和 React 的长中文句子，内容非常丰富。', 'zh-CN'),
+    ).toBe('zh-CN');
+    expect(detectSpeechLang('我的の故事里有很多很多很长的中文内容描写。', 'zh-CN')).toBe('zh-CN');
+  });
+
+  it('resolves section language when body text contradicts stale declared language', () => {
+    const chineseChapter =
+      '小小尖牙为谁而猎\n六兔\n【独占·束缚】\n' +
+      '「我明白的。管理员是非常出色又温柔的人，所以会有很多人聚集过来……这些我都好好明白的。」';
+    expect(resolveSectionSpeechLang('ja', chineseChapter, true)).toBe('zh');
+    expect(resolveSectionSpeechLang('ja', chineseChapter, false)).toBe('ja');
   });
 });

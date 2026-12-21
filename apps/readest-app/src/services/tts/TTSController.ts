@@ -9,7 +9,12 @@ import type {
 import { SectionItem } from '@/libs/document';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { transformTTSSectionDocument } from './transformDoc';
-import { filterSSMLWithLang, parseSSMLMarks, truncateSSMLAfterMark } from '@/utils/ssml';
+import {
+  filterSSMLWithLang,
+  parseSSMLMarks,
+  type ParseSSMLMarksOptions,
+  truncateSSMLAfterMark,
+} from '@/utils/ssml';
 import * as CFI from 'foliate-js/epubcfi.js';
 import { startInNextText } from '@/utils/cfi';
 import { Overlayer } from 'foliate-js/overlayer.js';
@@ -44,7 +49,13 @@ import { TTSClient } from './TTSClient';
 import { startAudioKeepAlive, stopAudioKeepAlive } from './WebAudioPlayer';
 import { releaseUnblockAudio, unblockAudio } from './ttsMediaBridge';
 import { getOSPlatform } from '@/utils/misc';
-import { isSameLang, isValidLang } from '@/utils/lang';
+import {
+  isCJKLang,
+  isSameLang,
+  isValidLang,
+  normalizedLangCode,
+  resolveSectionSpeechLang,
+} from '@/utils/lang';
 import { normalizeLyricText } from '@/utils/ttsLyrics';
 import {
   computeWordOffsets,
@@ -384,6 +395,12 @@ export class TTSController extends EventTarget {
   ttsCustomVoices: TTSVoice[] = [];
   ttsNativeVoices: TTSVoice[] = [];
   ttsTargetLang: string = '';
+  // Automatic per-section and per-sentence language detection for multilingual
+  // books and books whose metadata / <html xml:lang> contradicts their text.
+  #autoDetectLang = true;
+  #sectionLang = '';
+  #declaredDocLang = '';
+  #detectedLanguages = new Set<string>();
   // The clients whose init succeeded, in priority order.
   #availableClients: TTSClient[] = [];
 
@@ -1115,6 +1132,69 @@ export class TTSController extends EventTarget {
     this.#skipEmbeddedTranslation = enabled;
   }
 
+  setAutoDetectLang(enabled: boolean) {
+    if (this.#autoDetectLang === enabled) return;
+    this.#autoDetectLang = enabled;
+    this.#withdrawPreloads();
+    if (this.#ttsDoc) {
+      this.#resolveSectionLanguage(this.#ttsDoc, true);
+    }
+  }
+
+  getParseSSMLOptions(): ParseSSMLMarksOptions {
+    return {
+      autoDetectLang: this.#autoDetectLang,
+      sectionLang: this.#sectionLang || undefined,
+      declaredDocLang: this.#declaredDocLang || undefined,
+    };
+  }
+
+  getDetectedLanguages(): string[] {
+    return Array.from(this.#detectedLanguages);
+  }
+
+  #recordDetectedLanguage(lang?: string) {
+    if (!lang || !isValidLang(lang)) return;
+    const code = normalizedLangCode(lang);
+    if (!code || this.#detectedLanguages.has(code)) return;
+    this.#detectedLanguages.add(code);
+    this.dispatchEvent(
+      new CustomEvent('tts-detected-langs-change', {
+        detail: { languages: Array.from(this.#detectedLanguages) },
+      }),
+    );
+  }
+
+  #resolveSectionLanguage(doc: Document | null, emitLangChange = true): string {
+    const declaredDocLang =
+      doc?.documentElement?.getAttribute('lang') ||
+      doc?.documentElement?.getAttribute('xml:lang') ||
+      this.view.language?.canonical ||
+      '';
+    const sectionLang = doc
+      ? resolveSectionSpeechLang(
+          declaredDocLang || this.ttsLang || undefined,
+          doc.body?.textContent || '',
+          this.#autoDetectLang,
+        )
+      : this.ttsLang || '';
+    this.#declaredDocLang = declaredDocLang;
+    this.#sectionLang = sectionLang;
+    if (sectionLang) this.#recordDetectedLanguage(sectionLang);
+    if (
+      emitLangChange &&
+      this.#autoDetectLang &&
+      sectionLang &&
+      this.ttsLang &&
+      !isSameLang(sectionLang, this.ttsLang)
+    ) {
+      this.ttsLang = sectionLang;
+      void this.setPrimaryLang(sectionLang);
+      this.dispatchEvent(new CustomEvent('tts-lang-change', { detail: { lang: sectionLang } }));
+    }
+    return sectionLang;
+  }
+
   #createNodeFilter() {
     return createTTSNodeFilter({ skipEmbeddedTranslation: this.#skipEmbeddedTranslation });
   }
@@ -1220,6 +1300,7 @@ export class TTSController extends EventTarget {
     this.#currentSentenceIndex = -1;
     if (this.#ttsDoc !== doc) this.#ttsDocSheet++;
     this.#ttsDoc = doc;
+    const detectedSectionLang = this.#resolveSectionLanguage(doc, true);
 
     const existing = this.#getTts();
     if (existing && existing.doc === doc) {
@@ -1252,7 +1333,10 @@ export class TTSController extends EventTarget {
     this.#mediaOverlaySection = null;
     const { TTS } = await import('foliate-js/tts.js');
     const { textWalker } = await import('foliate-js/text-walker.js');
-    let granularity: TTSGranularity = this.view.language.isCJK ? 'sentence' : 'word';
+    let granularity: TTSGranularity =
+      this.view.language.isCJK || (this.#autoDetectLang && isCJKLang(detectedSectionLang))
+        ? 'sentence'
+        : 'word';
     const supportedGranularities = this.ttsClient.getGranularities();
     if (!supportedGranularities.includes(granularity)) {
       granularity = supportedGranularities[0]!;
@@ -1419,10 +1503,28 @@ export class TTSController extends EventTarget {
           // Same transformed document as live playback, or the synthesized
           // text (and its cache keys) would diverge from what gets spoken.
           const doc = await this.#createSectionDoc(section);
+          const declaredDocLang =
+            doc.documentElement?.getAttribute('lang') ||
+            doc.documentElement?.getAttribute('xml:lang') ||
+            this.view.language?.canonical ||
+            '';
+          const sectionLang = resolveSectionSpeechLang(
+            declaredDocLang || this.ttsLang || undefined,
+            doc.body?.textContent || '',
+            this.#autoDetectLang,
+          );
+          const parseOptions: ParseSSMLMarksOptions = {
+            autoDetectLang: this.#autoDetectLang,
+            sectionLang: sectionLang || undefined,
+            declaredDocLang: declaredDocLang || undefined,
+          };
           const { TTS, getSentences } = await import('foliate-js/tts.js');
           const { textWalker } = await import('foliate-js/text-walker.js');
           const nodeFilter = this.#createNodeFilter();
-          let granularity: TTSGranularity = this.view.language.isCJK ? 'sentence' : 'word';
+          let granularity: TTSGranularity =
+            this.view.language.isCJK || (this.#autoDetectLang && isCJKLang(sectionLang))
+              ? 'sentence'
+              : 'word';
           const supported = client.getGranularities();
           if (!supported.includes(granularity)) granularity = supported[0]!;
 
@@ -1442,7 +1544,9 @@ export class TTSController extends EventTarget {
           let raw = tts.start();
           for (let blockIndex = 0; raw; blockIndex++) {
             const ssml = await this.#preprocessSSML(raw, true);
-            for (const mark of ssml ? parseSSMLMarks(ssml, this.ttsLang || 'en').marks : []) {
+            for (const mark of ssml
+              ? parseSSMLMarks(ssml, this.ttsLang || 'en', parseOptions).marks
+              : []) {
               const label = `${blockIndex}:${mark.name}`;
               const part = { lang: mark.language, text: mark.text };
               parts.set(label, [...(parts.get(label) ?? []), part]);
@@ -1502,7 +1606,7 @@ export class TTSController extends EventTarget {
   #parseMarks(ssml: string) {
     return this.narrationActive
       ? parseSSMLMarks(ssml, undefined, { keepPunctuationMarks: true })
-      : parseSSMLMarks(ssml);
+      : parseSSMLMarks(ssml, this.ttsLang || undefined, this.getParseSSMLOptions());
   }
 
   // A recording with chapter-level text timing only (a paired audiobook) has
@@ -3169,6 +3273,7 @@ export class TTSController extends EventTarget {
     let located: { sectionIndex: number; ordinal: number } | null = null;
     this.#resetSpeakWords();
     this.#markHasWords = hasWords;
+    if (mark?.language) this.#recordDetectedLanguage(mark.language);
     // A recording can mark single words, but the notification names the sentence.
     const sentence = mark && this.#narratedSection?.sentenceByMark(mark.name);
     this.dispatchEvent(

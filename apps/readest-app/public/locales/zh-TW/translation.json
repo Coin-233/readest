@@ -3170,5 +3170,7 @@
   "No Images": "暫無圖片",
   "Image {{number}}": "圖片 {{number}}",
   "{{count}} images_other": "{{count}} 張圖片",
-  "Go to Location": "定位到書中位置"
+  "Go to Location": "定位到書中位置",
+  "Auto-Detect Language": "自動偵測多語種",
+  "Automatically detect the language of each sentence and switch voices": "朗讀時自動偵測每句話的語言並切換對應語音"
 }

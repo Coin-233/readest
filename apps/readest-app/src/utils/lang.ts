@@ -141,6 +141,66 @@ const commonIndivToMacro: Record<string, string> = {
   quy: 'que',
 };
 
+const LATIN_SCRIPT_LANGS = new Set([
+  'af',
+  'az',
+  'bs',
+  'ca',
+  'cs',
+  'cy',
+  'da',
+  'de',
+  'en',
+  'es',
+  'et',
+  'eu',
+  'fi',
+  'fil',
+  'fr',
+  'ga',
+  'gl',
+  'hr',
+  'hu',
+  'id',
+  'is',
+  'it',
+  'jv',
+  'la',
+  'lt',
+  'lv',
+  'ms',
+  'mt',
+  'nb',
+  'nl',
+  'nn',
+  'no',
+  'pl',
+  'pt',
+  'ro',
+  'sk',
+  'sl',
+  'so',
+  'sq',
+  'su',
+  'sv',
+  'sw',
+  'tl',
+  'tr',
+  'uz',
+  'vi',
+  'zu',
+]);
+
+const CYRILLIC_SCRIPT_LANGS = new Set(['be', 'bg', 'kk', 'ky', 'mk', 'mn', 'ru', 'sr', 'tg', 'uk']);
+const ARABIC_SCRIPT_LANGS = new Set(['ar', 'fa', 'ps', 'ur']);
+const DEVANAGARI_SCRIPT_LANGS = new Set(['hi', 'mr', 'ne']);
+
+// High-frequency Simplified Chinese and Mandarin-only characters absent from
+// standard Japanese Kanji (Joyo / Jinmeiyo), used to disambiguate pure-Han
+// Chinese text in books whose metadata / <html xml:lang> still claims `ja`.
+const SIMPLIFIED_CN_ONLY_CHARS =
+  /[你您咱这们还说个吗呢啊嘛么谁让给从对为过时员猎终书语话请读问题听见觉欢爱进边头样经开关电车马长门间东发现实动应无种产业备处录记执缚伤轻软鲜紧睁脸脑脏红蓝绿节该认识计论证试词译选连远运达离难虽响页风飞饭鱼鸟龙齐齿]/u;
+
 export const code6393to6391 = (code: string): string => {
   const macro = commonIndivToMacro[code] || code;
   return iso6393To1[macro] || '';
@@ -213,6 +273,155 @@ export const detectLanguage = (content: string): string => {
     console.warn('Language detection failed, defaulting to en.');
     return 'en';
   }
+};
+
+const detectWithFranc = (text: string): string => {
+  try {
+    const sample = text.slice(0, 1000);
+    const iso6393 = franc(sample);
+    return code6393to6391(iso6393) || '';
+  } catch {
+    return '';
+  }
+};
+
+const preserveRegionIfSame = (detected: string, fallbackLang: string): string =>
+  fallbackLang && isSameLang(detected, fallbackLang) ? fallbackLang : detected;
+
+// Per-utterance / per-block language detection for multilingual Read Aloud.
+// Unlike `inferLangFromScript` (which only fires on untagged / `en` text),
+// this inspects every script family and falls back to `franc` so mixed-language
+// books and translated EPUBs with stale `<html xml:lang>` tags switch voices
+// automatically while keeping short ambiguous text anchored to `fallbackLang`.
+export const detectSpeechLang = (text: string, fallbackLang: string): string => {
+  const cleaned = stripLanguageNoise(text).trim();
+  if (!cleaned) return fallbackLang;
+
+  const baseFallback = normalizedLangCode(fallbackLang);
+  const latinWords = countMatches(cleaned, /\p{Script=Latin}+/gu);
+  const hanChars = countMatches(cleaned, /\p{Script=Han}/gu);
+  const kanaChars = countMatches(cleaned, /[\p{Script=Hiragana}\p{Script=Katakana}]/gu);
+  const hangulChars = countMatches(cleaned, /\p{Script=Hangul}/gu);
+  const cjkUnits = hanChars + kanaChars + hangulChars;
+  const cyrillicWords = countMatches(cleaned, /\p{Script=Cyrillic}+/gu);
+  const arabicWords = countMatches(cleaned, /\p{Script=Arabic}+/gu);
+  const hebrewWords = countMatches(cleaned, /\p{Script=Hebrew}+/gu);
+  const greekWords = countMatches(cleaned, /\p{Script=Greek}+/gu);
+  const thaiChars = countMatches(cleaned, /\p{Script=Thai}/gu);
+  const thaiUnits = thaiChars > 0 ? Math.ceil(thaiChars / 3) : 0;
+  const devanagariWords = countMatches(cleaned, /\p{Script=Devanagari}+/gu);
+
+  const scriptScores: Array<{ script: string; score: number }> = [
+    { script: 'cjk', score: cjkUnits },
+    { script: 'latin', score: latinWords },
+    { script: 'cyrillic', score: cyrillicWords },
+    { script: 'arabic', score: arabicWords },
+    { script: 'hebrew', score: hebrewWords },
+    { script: 'greek', score: greekWords },
+    { script: 'thai', score: thaiUnits },
+    { script: 'devanagari', score: devanagariWords },
+  ];
+
+  let top = scriptScores[0]!;
+  for (const entry of scriptScores) {
+    if (entry.score > top.score) top = entry;
+  }
+  if (top.score === 0) return fallbackLang;
+
+  if (top.script === 'cjk') {
+    if (
+      hangulChars > 0 &&
+      hangulChars >= kanaChars &&
+      (hangulChars >= 2 || hangulChars / cjkUnits >= 0.2)
+    ) {
+      return preserveRegionIfSame('ko', fallbackLang);
+    }
+    if (kanaChars > 0) {
+      if (baseFallback !== 'zh' || kanaChars >= 2 || kanaChars / cjkUnits >= 0.15) {
+        return preserveRegionIfSame('ja', fallbackLang);
+      }
+      return fallbackLang;
+    }
+    // Pure Han (no Kana, no Hangul).
+    if (baseFallback === 'zh') return fallbackLang;
+    if (baseFallback === 'ja') {
+      if (SIMPLIFIED_CN_ONLY_CHARS.test(cleaned)) return 'zh';
+      if (hanChars >= 12) return 'zh';
+      if (hanChars >= 6 && detectWithFranc(cleaned) === 'zh') return 'zh';
+      return fallbackLang;
+    }
+    return 'zh';
+  }
+
+  if (top.script === 'hebrew') return preserveRegionIfSame('he', fallbackLang);
+  if (top.script === 'greek') return preserveRegionIfSame('el', fallbackLang);
+  if (top.script === 'thai') return preserveRegionIfSame('th', fallbackLang);
+
+  if (top.script === 'devanagari') {
+    const guessed = detectWithFranc(cleaned);
+    if (DEVANAGARI_SCRIPT_LANGS.has(guessed)) return preserveRegionIfSame(guessed, fallbackLang);
+    if (DEVANAGARI_SCRIPT_LANGS.has(baseFallback)) return fallbackLang;
+    return 'hi';
+  }
+
+  if (top.script === 'cyrillic') {
+    if (cleaned.length >= 20) {
+      const guessed = detectWithFranc(cleaned);
+      if (CYRILLIC_SCRIPT_LANGS.has(guessed)) return preserveRegionIfSame(guessed, fallbackLang);
+    }
+    if (CYRILLIC_SCRIPT_LANGS.has(baseFallback)) return fallbackLang;
+    return 'ru';
+  }
+
+  if (top.script === 'arabic') {
+    if (cleaned.length >= 20) {
+      const guessed = detectWithFranc(cleaned);
+      if (ARABIC_SCRIPT_LANGS.has(guessed)) return preserveRegionIfSame(guessed, fallbackLang);
+    }
+    if (ARABIC_SCRIPT_LANGS.has(baseFallback)) return fallbackLang;
+    return 'ar';
+  }
+
+  // Latin script dominant.
+  if (LATIN_SCRIPT_LANGS.has(baseFallback)) {
+    if (cleaned.length >= 30 && latinWords >= 5) {
+      const guessed = detectWithFranc(cleaned);
+      if (guessed && LATIN_SCRIPT_LANGS.has(guessed)) {
+        return preserveRegionIfSame(guessed, fallbackLang);
+      }
+    }
+    return fallbackLang;
+  }
+
+  const latinLetters = countMatches(cleaned, /\p{Script=Latin}/gu);
+  if (latinWords >= 2 || (cjkUnits === 0 && latinLetters >= 4)) {
+    if (cleaned.length >= 30 && latinWords >= 5) {
+      const guessed = detectWithFranc(cleaned);
+      if (guessed && LATIN_SCRIPT_LANGS.has(guessed)) return guessed;
+    }
+    return 'en';
+  }
+  return fallbackLang;
+};
+
+// Resolve the effective dominant speech language of a section/page from its
+// actual body text when auto-detection is enabled. Handles translated EPUBs
+// whose `<dc:language>` / `<html xml:lang>` still carries the source language
+// (e.g. `ja` on a Chinese translation) as well as untagged books and PDFs.
+export const resolveSectionSpeechLang = (
+  declaredLang: string | undefined,
+  sectionText: string,
+  autoDetect = true,
+): string => {
+  const normalizedDeclared = declaredLang
+    ? code6392to6391(declaredLang.toLowerCase()) || declaredLang
+    : '';
+  const fallback = isValidLang(normalizedDeclared) ? normalizedDeclared : 'en';
+  if (!autoDetect) return fallback;
+
+  const sample = stripLanguageNoise(sectionText.slice(0, LANGUAGE_SAMPLE_MAX_CHARS)).trim();
+  if (sample.length < 6) return fallback;
+  return detectSpeechLang(sample, fallback);
 };
 
 // A PDF rarely declares a language, and its text layer is always tagged `en`, so

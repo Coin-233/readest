@@ -28,7 +28,7 @@ import { genSSMLRaw, parseSSMLLang } from '@/utils/ssml';
 import { throttle } from '@/utils/throttle';
 import { isCfiInLocation, startInNextText } from '@/utils/cfi';
 import { getLocale } from '@/utils/misc';
-import { getPDFSpeechLang } from '@/utils/lang';
+import { getPDFSpeechLang, resolveSectionSpeechLang } from '@/utils/lang';
 import { estimateTTSTime } from '@/utils/ttsTime';
 import { pageAxisOffset, pageBreakFraction } from '@/utils/ttsPageFollow';
 import { getTextSubRange, rangeTextExcludingInert } from '@/services/tts/wordHighlight';
@@ -90,6 +90,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
   const { getMergedRules } = useProofreadStore();
 
   const [ttsLang, setTtsLang] = useState<string>('en');
+  const [detectedLangs, setDetectedLangs] = useState<string[]>([]);
   const [ttsSectionIndex, setTtsSectionIndex] = useState<number | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
@@ -395,6 +396,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
         controller.setSkipEmbeddedTranslation(
           getViewSettings(bookKey)?.hideEmbeddedTranslation ?? false,
         );
+        controller.setAutoDetectLang?.(getViewSettings(bookKey)?.ttsAutoDetectLang ?? true);
         await controller.attachView(view, {
           bookKey,
           preprocessCallback: preprocessSSMLForTTS,
@@ -701,6 +703,16 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       setTtsSectionIndex(sectionIndex);
     };
 
+    const handleLangChange = (e: Event) => {
+      const { lang } = (e as CustomEvent<{ lang: string }>).detail;
+      if (lang) setTtsLang(lang);
+    };
+
+    const handleDetectedLangsChange = (e: Event) => {
+      const { languages } = (e as CustomEvent<{ languages: string[] }>).detail;
+      if (Array.isArray(languages)) setDetectedLangs(languages);
+    };
+
     ttsController.addEventListener('tts-need-auth', handleNeedAuth);
     ttsController.addEventListener('tts-quota-exceeded', handleQuotaExceeded);
     ttsController.addEventListener('tts-highlight-mark', handleHighlightMark);
@@ -708,9 +720,12 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     ttsController.addEventListener('tts-position', handlePosition);
     ttsController.addEventListener('tts-state-change', handleStateChange);
     ttsController.addEventListener('tts-section-change', handleSectionIndexChange);
+    ttsController.addEventListener('tts-lang-change', handleLangChange);
+    ttsController.addEventListener('tts-detected-langs-change', handleDetectedLangsChange);
     // The controller may have initialized its section before this effect was
     // registered, so hydrate from the same canonical source as the event.
     setTtsSectionIndex(ttsController.getSectionIndex());
+    setDetectedLangs(ttsController.getDetectedLanguages?.() ?? []);
     return () => {
       stopPageFollow();
       ttsController.removeEventListener('tts-need-auth', handleNeedAuth);
@@ -720,6 +735,8 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       ttsController.removeEventListener('tts-position', handlePosition);
       ttsController.removeEventListener('tts-state-change', handleStateChange);
       ttsController.removeEventListener('tts-section-change', handleSectionIndexChange);
+      ttsController.removeEventListener('tts-lang-change', handleLangChange);
+      ttsController.removeEventListener('tts-detected-langs-change', handleDetectedLangsChange);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ttsController, bookKey]);
@@ -1087,6 +1104,10 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     );
   }, [viewSettings?.hideEmbeddedTranslation]);
 
+  useEffect(() => {
+    ttsControllerRef.current?.setAutoDetectLang?.(viewSettings?.ttsAutoDetectLang ?? true);
+  }, [viewSettings?.ttsAutoDetectLang]);
+
   // handleStop (defined before handleTTSSpeak/handleTTSStop which reference it)
   const handleStop = useCallback(
     async (bookKey: string) => {
@@ -1215,6 +1236,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
         );
         ttsController.setSkipInlineAnnotations(viewSettings.ttsSkipInlineAnnotations ?? false);
         ttsController.setSkipEmbeddedTranslation(viewSettings.hideEmbeddedTranslation ?? false);
+        ttsController.setAutoDetectLang?.(viewSettings.ttsAutoDetectLang ?? true);
         ttsController.setCustomTTSServices(getEnabledCustomTTSServices);
         // The constructor takes the view directly (attachView, which also binds
         // this, only runs on the background-session reattach path), so set the
@@ -1264,14 +1286,15 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
           void ttsController.shutdown();
           return;
         }
+        const autoDetectLang = viewSettings.ttsAutoDetectLang ?? true;
         const speechSection = view.renderer.getContents().find((x) => x.index === ttsFromIndex);
+        const sectionText = speechSection?.doc.body?.textContent || '';
         const primaryLang =
           bookData.book.format === 'PDF'
-            ? getPDFSpeechLang(
-                bookData.book.primaryLanguage,
-                speechSection?.doc.body?.textContent || '',
-              )
-            : bookData.book.primaryLanguage;
+            ? getPDFSpeechLang(bookData.book.primaryLanguage, sectionText)
+            : autoDetectLang
+              ? resolveSectionSpeechLang(bookData.book.primaryLanguage, sectionText, true)
+              : bookData.book.primaryLanguage;
         ttsController.sentenceTint = !viewSettings.isEink;
         // Registered at mount: read the theme as it is now.
         const theme = useThemeStore.getState();
@@ -1301,10 +1324,12 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
                 ? ttsController.startFromRange(ttsFromRange)
                 : view.tts?.start();
         if (ssml) {
-          const lang = parseSSMLLang(ssml, primaryLang) || 'en';
+          const lang =
+            parseSSMLLang(ssml, primaryLang, ttsController.getParseSSMLOptions?.()) || 'en';
           setIsPlaying(true);
           emitPlaybackState('playing');
           setTtsLang(lang);
+          setDetectedLangs(ttsController.getDetectedLanguages?.() ?? []);
 
           ttsController.setLang(lang);
           ttsController.setRate(viewSettings.ttsRate);
@@ -1642,12 +1667,15 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     if (speakingLang) {
       setTtsLang(speakingLang);
     }
+    const langs = ttsControllerRef.current?.getDetectedLanguages?.();
+    if (langs) setDetectedLangs(langs);
   }, []);
 
   return {
     isPlaying,
     isPaused,
     ttsLang,
+    detectedLangs,
     ttsSectionIndex,
     ttsClientsInited,
     isTTSActive: ttsController !== null,

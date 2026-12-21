@@ -1,5 +1,11 @@
 import { TTSMark } from '@/services/tts/types';
-import { code6392to6391, inferLangFromScript, isSameLang, isValidLang } from './lang';
+import {
+  code6392to6391,
+  detectSpeechLang,
+  inferLangFromScript,
+  isSameLang,
+  isValidLang,
+} from './lang';
 
 const cleanTextContent = (text: string) =>
   text.replace(/\r\n/g, '  ').replace(/\r/g, ' ').replace(/\n/g, ' ').trimStart();
@@ -68,7 +74,24 @@ const removeLanguageBlocks = (ssml: string, keep: (lang: string) => boolean) => 
   return result + ssml.slice(from);
 };
 
-export const parseSSMLLang = (ssml: string, primaryLang?: string): string => {
+export interface ParseSSMLMarksOptions {
+  keepPunctuationMarks?: boolean;
+  // Detect the language of each block / sentence from its actual text so
+  // mixed-language books and books with stale `<html xml:lang>` switch voices
+  // automatically. Explicit `<lang xml:lang="...">` spans are still respected.
+  autoDetectLang?: boolean;
+  // Dominant language detected from the current section's body text. When
+  // `<speak xml:lang>` merely repeats `declaredDocLang` (the stale root tag),
+  // `sectionLang` replaces it as the fallback for short ambiguous headings.
+  sectionLang?: string;
+  declaredDocLang?: string;
+}
+
+export const parseSSMLLang = (
+  ssml: string,
+  primaryLang?: string,
+  options?: Pick<ParseSSMLMarksOptions, 'autoDetectLang' | 'sectionLang' | 'declaredDocLang'>,
+): string => {
   let lang = 'en';
   const match = ssml.match(/xml:lang\s*=\s*"([^"]+)"/);
   if (match && match[1]) {
@@ -94,12 +117,29 @@ export const parseSSMLLang = (ssml: string, primaryLang?: string): string => {
   if (isDefaultEnglish && primaryLang && !isSameLang(lang, primaryLang)) {
     lang = primaryLang.split('-')[0]!.toLowerCase();
   }
+  // When auto-detection found the section's body is actually in `sectionLang`
+  // (contradicting the document's stale root `declaredDocLang`), let
+  // `sectionLang` replace that inherited root tag while leaving explicit
+  // block-level `xml:lang` attributes untouched.
+  if (
+    options?.autoDetectLang &&
+    options.sectionLang &&
+    (!options.declaredDocLang || isSameLang(lang, options.declaredDocLang)) &&
+    !isSameLang(lang, options.sectionLang)
+  ) {
+    lang = options.sectionLang;
+  }
   // The text between the tags, for counting only (never rendered). Joined
   // without a space so a word cut by an inline tag stays one word.
-  const text = removeLanguageBlocks(ssml, () => false)
-    .split(/<[^>]*>/)
-    .join('');
-  return inferLangFromScript(unescapeXMLText(text), lang);
+  const text = unescapeXMLText(
+    removeLanguageBlocks(ssml, () => false)
+      .split(/<[^>]*>/)
+      .join(''),
+  );
+  if (options?.autoDetectLang) {
+    return detectSpeechLang(text, lang);
+  }
+  return inferLangFromScript(text, lang);
 };
 
 const isValidMark = (mark: string, keepPunctuationMarks = false) => {
@@ -113,16 +153,12 @@ const isValidMark = (mark: string, keepPunctuationMarks = false) => {
   return true;
 };
 
-export interface ParseSSMLMarksOptions {
-  keepPunctuationMarks?: boolean;
-}
-
 export const parseSSMLMarks = (
   ssml: string,
   primaryLang?: string,
   options?: ParseSSMLMarksOptions,
 ) => {
-  const defaultLang = parseSSMLLang(ssml, primaryLang) || 'en';
+  const defaultLang = parseSSMLLang(ssml, primaryLang, options) || 'en';
   ssml = ssml.replace(/<speak[^>]*>/i, '').replace(/<\/speak>/i, '');
 
   let plainText = '';
@@ -130,6 +166,7 @@ export const parseSSMLMarks = (
 
   let activeMark: string | null = null;
   let currentLang = defaultLang;
+  let explicitLangDepth = 0;
   const langStack: string[] = [];
 
   // A tag cuts a sentence into fragments. The language comes from all of the
@@ -142,6 +179,7 @@ export const parseSSMLMarks = (
   const scopeStack: number[] = [];
   const scopeText = new Map<string, string>();
   const markScopes: string[] = [];
+  const markExplicitLang: boolean[] = [];
 
   const tagRegex = /<(\/?)(\w+)([^>]*)>|([^<]+)/g;
 
@@ -157,6 +195,7 @@ export const parseSSMLMarks = (
         plainText += text;
         marks.push({ offset, name: activeMark, text, language: currentLang });
         markScopes.push(key);
+        markExplicitLang.push(explicitLangDepth > 0);
       } else {
         plainText += cleanTextContent(rawText);
       }
@@ -175,6 +214,7 @@ export const parseSSMLMarks = (
           langStack.push(currentLang);
           scopeStack.push(scope);
           scope = ++scopeCount;
+          explicitLangDepth++;
           const langMatch = attr?.match(/xml:lang="([^"]+)"/);
           if (langMatch) {
             currentLang = langMatch[1]!;
@@ -182,6 +222,7 @@ export const parseSSMLMarks = (
         } else {
           currentLang = langStack.pop() ?? defaultLang;
           scope = scopeStack.pop() ?? 0;
+          if (explicitLangDepth > 0) explicitLangDepth--;
         }
       }
     }
@@ -189,7 +230,11 @@ export const parseSSMLMarks = (
 
   marks.forEach((mark, i) => {
     const text = scopeText.get(markScopes[i]!)!;
-    mark.language = inferLangFromScript(text, mark.language) || mark.language;
+    if (options?.autoDetectLang && !markExplicitLang[i]) {
+      mark.language = detectSpeechLang(text, mark.language) || mark.language;
+    } else {
+      mark.language = inferLangFromScript(text, mark.language) || mark.language;
+    }
   });
 
   return { plainText, marks };
