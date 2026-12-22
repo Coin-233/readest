@@ -12,12 +12,20 @@ import { getAIFetch } from '@/services/ai/utils/httpFetch';
 import type { CustomTTSService } from '@/types/customTTS';
 import { MULTILINGUAL_LANG, type TTSVoice, type TTSVoicesGroup } from '../types';
 import {
+  isTencentCloudService,
+  parseTencentVoices,
+  synthesizeTencentCloud,
+  tencentCloudEndpoint,
+} from './tencentCloud';
+import {
   type SpeechProvider,
   SpeechSynthesisFatalError,
   SpeechSynthesisPermanentError,
   type SpeechSynthesisRequest,
   type SpeechSynthesisResult,
 } from './types';
+
+export { isTencentCloudService };
 
 export const CUSTOM_TTS_PROVIDER_ID = 'custom-tts';
 
@@ -96,9 +104,10 @@ export const customVoiceId = (serviceId: string, voice: string) => `${serviceId}
 const endpoint = (service: CustomTTSService, path: string) =>
   `${service.baseUrl.replace(/(\/audio\/(speech|voices))?\/*$/, '')}${path}`;
 
-// MiMo's, Fish's and ElevenLabs' endpoints are known, so the path typed into
-// their base URL is ignored. ElevenLabs names the voice in the path.
+// MiMo's, Fish's, ElevenLabs' and Tencent Cloud's endpoints are known, so the
+// path typed into their base URL is ignored. ElevenLabs names the voice in the path.
 export const speechEndpoint = (service: CustomTTSService, voice = '{voice_id}') => {
+  if (isTencentCloudService(service)) return tencentCloudEndpoint(service);
   if (isMiMoService(service)) return new URL('/v1/chat/completions', service.baseUrl).href;
   if (isFishService(service)) return new URL('/v1/tts/stream/with-timestamp', service.baseUrl).href;
   if (isElevenLabsService(service)) {
@@ -126,6 +135,7 @@ interface ListedVoice {
   lang?: string;
   /** What the picker shows, when the service names the voice apart from its id. */
   label?: string;
+  gender?: TTSVoice['gender'];
 }
 
 // Kokoro names a voice by language and gender (`zf_xiaobei`: Mandarin, female).
@@ -141,8 +151,9 @@ const KOKORO_LANGS: Record<string, string> = {
   z: 'zh-CN',
 };
 
-// A Kokoro name's gender letter; other services do not say.
-const voiceGender = ({ name }: ListedVoice): TTSVoice['gender'] => {
+// Explicit gender when known (e.g. Tencent Cloud), else Kokoro's gender letter.
+const voiceGender = ({ name, gender }: ListedVoice): TTSVoice['gender'] => {
+  if (gender) return gender;
   const letter = name.match(/^[a-z]([fm])_/)?.[1];
   return letter ? (letter === 'f' ? 'female' : 'male') : undefined;
 };
@@ -396,6 +407,7 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
 
   // The voices a service offers: the names typed for it, else the list it gives.
   async #serviceVoices(service: CustomTTSService): Promise<ListedVoice[]> {
+    if (isTencentCloudService(service)) return parseTencentVoices(service.voices);
     const typed = service.voices?.split(',').flatMap((name) => name.trim() || []);
     if (typed?.length) return typed.map((name) => ({ name }));
     if (isMiMoService(service)) return MIMO_VOICES;
@@ -458,6 +470,9 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
     if (!resolved) throw new SpeechSynthesisPermanentError(`Unknown voice: ${req.voice}`);
     if (signal.aborted) throw abortError();
     const { service, voice } = resolved;
+    if (isTencentCloudService(service)) {
+      return await synthesizeTencentCloud(service, voice, req, signal);
+    }
     const isMiMo = isMiMoService(service);
     const isFish = isFishService(service);
     const isElevenLabs = isElevenLabsService(service);

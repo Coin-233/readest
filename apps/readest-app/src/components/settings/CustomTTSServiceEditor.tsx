@@ -7,9 +7,18 @@ import {
   isElevenLabsService,
   isFishService,
   isMiMoService,
+  isTencentCloudService,
   OpenAICompatibleSpeechProvider,
   speechEndpoint,
 } from '@/services/tts/providers/openaiCompatible';
+import {
+  formatTencentCredentials,
+  parseTencentCredentials,
+  TENCENT_TTS_DEFAULT_BASE_URL,
+  TENCENT_TTS_DEFAULT_MODEL,
+  TENCENT_TTS_INTL_BASE_URL,
+  TENCENT_TTS_REGIONS,
+} from '@/services/tts/providers/tencentCloud';
 import type { CustomTTSService } from '@/types/customTTS';
 import {
   BoxedList,
@@ -24,6 +33,15 @@ const BASE_URL_PRESETS = [
   'https://api.openai.com/v1',
   'https://api.siliconflow.cn/v1',
   'http://127.0.0.1:8880/v1',
+  TENCENT_TTS_DEFAULT_BASE_URL,
+];
+
+const TENCENT_BASE_URL_PRESETS = [
+  TENCENT_TTS_DEFAULT_BASE_URL,
+  TENCENT_TTS_INTL_BASE_URL,
+  'https://tts.ap-guangzhou.tencentcloudapi.com',
+  'https://tts.ap-shanghai.tencentcloudapi.com',
+  'https://tts.ap-beijing.tencentcloudapi.com',
 ];
 
 const MODEL_PRESETS = ['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd', 'kokoro'];
@@ -58,7 +76,17 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
   const [error, setError] = useState('');
   const [voiceCount, setVoiceCount] = useState<number | null>(null);
 
-  const canSave = !!draft.name.trim() && !!draft.baseUrl.trim() && !!draft.model.trim();
+  const isTencent = isTencentCloudService(draft);
+  const tencentCreds = isTencent
+    ? parseTencentCredentials(draft.apiKey)
+    : { secretId: '', secretKey: '' };
+
+  const canSave = isTencent
+    ? !!draft.name.trim() &&
+      !!draft.baseUrl.trim() &&
+      !!tencentCreds.secretId &&
+      !!tencentCreds.secretKey
+    : !!draft.name.trim() && !!draft.baseUrl.trim() && !!draft.model.trim();
 
   const update = (patch: Partial<Draft>) => {
     setDraft((d) => ({ ...d, ...patch }));
@@ -66,12 +94,39 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
     setVoiceCount(null);
   };
 
+  const handleProviderChange = (next: 'openai' | 'tencent') => {
+    if (next === 'tencent') {
+      const currentName = draft.name.trim();
+      update({
+        name: currentName || _('Tencent Cloud TTS'),
+        baseUrl: TENCENT_TTS_DEFAULT_BASE_URL,
+        model: TENCENT_TTS_DEFAULT_MODEL,
+        instructions: undefined,
+        responseFormat: draft.responseFormat === 'wav' ? 'wav' : 'mp3',
+        apiKey: isTencent ? draft.apiKey : '',
+      });
+    } else {
+      const currentName = draft.name.trim();
+      update({
+        name: currentName === _('Tencent Cloud TTS') ? '' : draft.name,
+        baseUrl: BASE_URL_PRESETS[0]!,
+        model: MODEL_PRESETS[0]!,
+        apiKey: isTencent ? '' : draft.apiKey,
+      });
+    }
+  };
+
   const cleaned = (): Draft => ({
     ...draft,
     name: draft.name.trim(),
     baseUrl: draft.baseUrl.trim(),
-    model: draft.model.trim(),
-    instructions: draft.instructions?.trim() || undefined,
+    model: isTencent ? draft.model.trim() || TENCENT_TTS_DEFAULT_MODEL : draft.model.trim(),
+    instructions: isTencent ? undefined : draft.instructions?.trim() || undefined,
+    responseFormat: isTencent
+      ? draft.responseFormat === 'wav'
+        ? 'wav'
+        : 'mp3'
+      : draft.responseFormat,
     // A cleared list stays '' rather than undefined, so it syncs.
     voices: draft.voices?.trim(),
   });
@@ -89,11 +144,14 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
         async () => true,
       );
       const voices = await provider.getAllVoices();
+      const firstVoice = voices[0]!;
+      const testLang =
+        firstVoice.lang && firstVoice.lang !== 'mul' ? firstVoice.lang : isTencent ? 'zh-CN' : 'en';
       const { audio } = await provider.synthesize(
         {
-          lang: 'en',
+          lang: testLang,
           text: _('Hello! This is how this voice sounds.'),
-          voice: voices[0]!.id,
+          voice: firstVoice.id,
           pitch: 1,
         },
         new AbortController().signal,
@@ -132,6 +190,11 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
   };
 
   const inputClass = 'input input-sm eink-bordered w-full';
+  const regionValue = TENCENT_TTS_REGIONS.includes(
+    draft.model as (typeof TENCENT_TTS_REGIONS)[number],
+  )
+    ? draft.model
+    : TENCENT_TTS_DEFAULT_MODEL;
 
   return (
     <div className='my-4 w-full space-y-6'>
@@ -145,6 +208,17 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
       />
 
       <BoxedList>
+        <SettingsRow label={_('Service Type')}>
+          <SettingsSelect
+            value={isTencent ? 'tencent' : 'openai'}
+            onChange={(e) => handleProviderChange(e.target.value as 'openai' | 'tencent')}
+            ariaLabel={_('Service Type')}
+            options={[
+              { value: 'openai', label: _('OpenAI-Compatible') },
+              { value: 'tencent', label: _('Tencent Cloud TTS') },
+            ]}
+          />
+        </SettingsRow>
         <Field id='tts-name' label={_('Name')}>
           <input
             id='tts-name'
@@ -152,7 +226,7 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
             className={inputClass}
             value={draft.name}
             onChange={(e) => update({ name: e.target.value })}
-            placeholder='OpenAI'
+            placeholder={isTencent ? _('Tencent Cloud TTS') : 'OpenAI'}
           />
         </Field>
         <Field id='tts-base-url' label={_('Base URL')}>
@@ -164,43 +238,93 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
             value={draft.baseUrl}
             onChange={(e) => update({ baseUrl: e.target.value })}
             list='custom-tts-base-urls'
-            placeholder={BASE_URL_PRESETS[0]}
+            placeholder={isTencent ? TENCENT_TTS_DEFAULT_BASE_URL : BASE_URL_PRESETS[0]}
           />
           <datalist id='custom-tts-base-urls'>
-            {BASE_URL_PRESETS.map((url) => (
+            {(isTencent ? TENCENT_BASE_URL_PRESETS : BASE_URL_PRESETS).map((url) => (
               <option key={url} value={url} />
             ))}
           </datalist>
         </Field>
-        <Field id='tts-api-key' label={_('API Key')}>
-          <input
-            id='tts-api-key'
-            type='password'
-            className={inputClass}
-            value={draft.apiKey ?? ''}
-            // A cleared key stays '' rather than undefined: it syncs, so
-            // other devices drop it too.
-            onChange={(e) => update({ apiKey: e.target.value })}
-            placeholder={_('Optional for local servers')}
-            autoComplete='off'
-          />
-        </Field>
-        <Field id='tts-model' label={_('Model')}>
-          <input
-            id='tts-model'
-            type='text'
-            className={inputClass}
-            value={draft.model}
-            onChange={(e) => update({ model: e.target.value })}
-            list='custom-tts-models'
-            placeholder={MODEL_PRESETS[0]}
-          />
-          <datalist id='custom-tts-models'>
-            {MODEL_PRESETS.map((model) => (
-              <option key={model} value={model} />
-            ))}
-          </datalist>
-        </Field>
+        {isTencent ? (
+          <>
+            <Field id='tts-secret-id' label='SecretId'>
+              <input
+                id='tts-secret-id'
+                type='text'
+                dir='ltr'
+                className={`${inputClass} rtl:text-right`}
+                value={tencentCreds.secretId}
+                onChange={(e) =>
+                  update({
+                    apiKey: formatTencentCredentials(e.target.value, tencentCreds.secretKey),
+                  })
+                }
+                placeholder='AKID...'
+                autoComplete='off'
+              />
+            </Field>
+            <Field id='tts-secret-key' label='SecretKey'>
+              <input
+                id='tts-secret-key'
+                type='password'
+                dir='ltr'
+                className={`${inputClass} rtl:text-right`}
+                value={tencentCreds.secretKey}
+                onChange={(e) =>
+                  update({
+                    apiKey: formatTencentCredentials(tencentCreds.secretId, e.target.value),
+                  })
+                }
+                placeholder='SecretKey'
+                autoComplete='off'
+              />
+            </Field>
+            <SettingsRow label={_('Region')}>
+              <SettingsSelect
+                value={regionValue}
+                onChange={(e) => update({ model: e.target.value })}
+                ariaLabel={_('Region')}
+                options={TENCENT_TTS_REGIONS.map((region) => ({
+                  value: region,
+                  label: region === TENCENT_TTS_DEFAULT_MODEL ? _('Automatic') : region,
+                }))}
+              />
+            </SettingsRow>
+          </>
+        ) : (
+          <>
+            <Field id='tts-api-key' label={_('API Key')}>
+              <input
+                id='tts-api-key'
+                type='password'
+                className={inputClass}
+                value={draft.apiKey ?? ''}
+                // A cleared key stays '' rather than undefined: it syncs, so
+                // other devices drop it too.
+                onChange={(e) => update({ apiKey: e.target.value })}
+                placeholder={_('Optional for local servers')}
+                autoComplete='off'
+              />
+            </Field>
+            <Field id='tts-model' label={_('Model')}>
+              <input
+                id='tts-model'
+                type='text'
+                className={inputClass}
+                value={draft.model}
+                onChange={(e) => update({ model: e.target.value })}
+                list='custom-tts-models'
+                placeholder={MODEL_PRESETS[0]}
+              />
+              <datalist id='custom-tts-models'>
+                {MODEL_PRESETS.map((model) => (
+                  <option key={model} value={model} />
+                ))}
+              </datalist>
+            </Field>
+          </>
+        )}
         <Field id='tts-voices' label={_('Voices')}>
           <input
             id='tts-voices'
@@ -208,10 +332,14 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
             className={inputClass}
             value={draft.voices ?? ''}
             onChange={(e) => update({ voices: e.target.value })}
-            placeholder='Kore, Puck, Zephyr'
+            placeholder={
+              isTencent
+                ? _('Leave blank for built-in voices, or enter VoiceType IDs (e.g. 101001, 501000)')
+                : 'Kore, Puck, Zephyr'
+            }
           />
         </Field>
-        {!isFishService(draft) && !isElevenLabsService(draft) && (
+        {!isFishService(draft) && !isElevenLabsService(draft) && !isTencent && (
           <Field id='tts-instructions' label={_('Instructions')}>
             <textarea
               id='tts-instructions'
@@ -226,16 +354,29 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
         {!isMiMoService(draft) && !isFishService(draft) && !isElevenLabsService(draft) && (
           <SettingsRow label={_('Format')}>
             <SettingsSelect
-              value={draft.responseFormat ?? 'mp3'}
+              value={
+                isTencent
+                  ? draft.responseFormat === 'wav'
+                    ? 'wav'
+                    : 'mp3'
+                  : (draft.responseFormat ?? 'mp3')
+              }
               onChange={(e) =>
                 update({ responseFormat: e.target.value as CustomTTSService['responseFormat'] })
               }
               ariaLabel={_('Format')}
-              options={[
-                { value: 'mp3', label: 'MP3' },
-                { value: 'wav', label: 'WAV' },
-                { value: 'none', label: _('Default') },
-              ]}
+              options={
+                isTencent
+                  ? [
+                      { value: 'mp3', label: 'MP3' },
+                      { value: 'wav', label: 'WAV' },
+                    ]
+                  : [
+                      { value: 'mp3', label: 'MP3' },
+                      { value: 'wav', label: 'WAV' },
+                      { value: 'none', label: _('Default') },
+                    ]
+              }
             />
           </SettingsRow>
         )}

@@ -123,4 +123,45 @@ describe('CustomTTSServiceEditor', () => {
       'https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/with-timestamps',
     );
   });
+
+  it('switches to Tencent Cloud TTS fields and stores SecretId:SecretKey in apiKey', () => {
+    render(<CustomTTSServiceEditor onBack={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Service Type'), { target: { value: 'tencent' } });
+    expect(screen.queryByLabelText('API Key')).toBeNull();
+    expect(screen.queryByLabelText('Instructions')).toBeNull();
+    expect(screen.getByLabelText('SecretId')).toBeTruthy();
+    expect(screen.getByLabelText('SecretKey')).toBeTruthy();
+    expect(screen.getByLabelText('Region')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('SecretId'), { target: { value: 'AKID123' } });
+    fireEvent.change(screen.getByLabelText('SecretKey'), { target: { value: 'SEC456' } });
+    fireEvent.change(screen.getByLabelText('Region'), { target: { value: 'ap-guangzhou' } });
+    fireEvent.click(screen.getByText('Save'));
+
+    expect(store.addService).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Tencent Cloud TTS',
+        baseUrl: 'https://tts.tencentcloudapi.com',
+        apiKey: 'AKID123:SEC456',
+        model: 'ap-guangzhou',
+        responseFormat: 'mp3',
+      }),
+    );
+  });
+
+  it('names the Tencent Cloud endpoint when its test fails', async () => {
+    fetchMock.mockImplementation(async () => new Response('Forbidden', { status: 403 }));
+    const tencent: CustomTTSService = {
+      ...service,
+      name: 'Tencent Cloud TTS',
+      baseUrl: 'https://tts.tencentcloudapi.com',
+      apiKey: 'AKID123:SEC456',
+      model: 'default',
+    };
+    render(<CustomTTSServiceEditor service={tencent} onBack={vi.fn()} />);
+    fireEvent.click(screen.getByText('Test'));
+    expect((await screen.findByText(/HTTP 403/)).textContent).toContain(
+      'https://tts.tencentcloudapi.com/',
+    );
+  });
 });

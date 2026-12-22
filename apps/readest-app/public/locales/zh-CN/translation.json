@@ -3176,5 +3176,9 @@
   "{{count}} images_other": "{{count}} 张图片",
   "Go to Location": "定位到书中位置",
   "Auto-Detect Language": "自动识别多语种",
-  "Automatically detect the language of each sentence and switch voices": "朗读时自动识别每句话的语言并切换对应语音"
+  "Automatically detect the language of each sentence and switch voices": "朗读时自动识别每句话的语言并切换对应语音",
+  "Service Type": "服务类型",
+  "OpenAI-Compatible": "OpenAI 兼容",
+  "Tencent Cloud TTS": "腾讯云 TTS",
+  "Leave blank for built-in voices, or enter VoiceType IDs (e.g. 101001, 501000)": "留空使用内置音色，或填写 VoiceType ID（如 101001, 501000）"
 }

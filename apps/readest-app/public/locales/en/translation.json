@@ -159,5 +159,9 @@
   "{{count}} images_one": "{{count}} image",
   "{{count}} images_other": "{{count}} images",
   "Auto-Detect Language": "Auto-Detect Language",
-  "Automatically detect the language of each sentence and switch voices": "Automatically detect the language of each sentence and switch voices"
+  "Automatically detect the language of each sentence and switch voices": "Automatically detect the language of each sentence and switch voices",
+  "Service Type": "Service Type",
+  "OpenAI-Compatible": "OpenAI-Compatible",
+  "Tencent Cloud TTS": "Tencent Cloud TTS",
+  "Leave blank for built-in voices, or enter VoiceType IDs (e.g. 101001, 501000)": "Leave blank for built-in voices, or enter VoiceType IDs (e.g. 101001, 501000)"
 }
