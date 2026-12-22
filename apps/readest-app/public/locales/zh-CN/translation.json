@@ -3180,5 +3180,7 @@
   "Service Type": "服务类型",
   "OpenAI-Compatible": "OpenAI 兼容",
   "Tencent Cloud TTS": "腾讯云 TTS",
+  "Alibaba Cloud DashScope": "阿里云百炼 (Qwen / CosyVoice)",
+  "Alibaba Cloud NLS": "阿里云智能语音交互 (NLS)",
   "Leave blank for built-in voices, or enter VoiceType IDs (e.g. 101001, 501000)": "留空使用内置音色，或填写 VoiceType ID（如 101001, 501000）"
 }

@@ -164,4 +164,53 @@ describe('CustomTTSServiceEditor', () => {
       'https://tts.tencentcloudapi.com/',
     );
   });
+
+  it('switches to Alibaba Cloud DashScope fields and hides Format for Qwen-TTS', async () => {
+    render(<CustomTTSServiceEditor onBack={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Service Type'), {
+      target: { value: 'aliyun-dashscope' },
+    });
+    expect(screen.getByLabelText('API Key')).toBeTruthy();
+    expect(screen.getByLabelText('Model')).toBeTruthy();
+    expect(screen.getByLabelText('Instructions')).toBeTruthy();
+    expect(screen.queryByLabelText('Format')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'sk-dash' } });
+    fireEvent.click(screen.getByText('Save'));
+    expect(store.addService).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Alibaba Cloud DashScope',
+        baseUrl: 'https://dashscope.aliyuncs.com',
+        apiKey: 'sk-dash',
+        model: 'qwen3-tts-flash',
+      }),
+    );
+  });
+
+  it('switches to Alibaba Cloud NLS fields and stores AppKey + AccessKeyId:AccessKeySecret', () => {
+    render(<CustomTTSServiceEditor onBack={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Service Type'), {
+      target: { value: 'aliyun-nls' },
+    });
+    expect(screen.queryByLabelText('API Key')).toBeNull();
+    expect(screen.queryByLabelText('Instructions')).toBeNull();
+    expect(screen.getByLabelText('AppKey')).toBeTruthy();
+    expect(screen.getByLabelText('AccessKey ID')).toBeTruthy();
+    expect(screen.getByLabelText('AccessKey Secret')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('AppKey'), { target: { value: 'my-appkey' } });
+    fireEvent.change(screen.getByLabelText('AccessKey ID'), { target: { value: 'LTAI123' } });
+    fireEvent.change(screen.getByLabelText('AccessKey Secret'), { target: { value: 'SEC456' } });
+    fireEvent.click(screen.getByText('Save'));
+
+    expect(store.addService).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Alibaba Cloud NLS',
+        baseUrl: 'https://nls-gateway-cn-shanghai.aliyuncs.com',
+        apiKey: 'LTAI123:SEC456',
+        model: 'my-appkey',
+        responseFormat: 'mp3',
+      }),
+    );
+  });
 });

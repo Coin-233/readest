@@ -4,6 +4,8 @@ import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useCustomTTSStore } from '@/store/customTTSStore';
 import {
+  isAliyunDashScopeService,
+  isAliyunNlsService,
   isElevenLabsService,
   isFishService,
   isMiMoService,
@@ -11,6 +13,18 @@ import {
   OpenAICompatibleSpeechProvider,
   speechEndpoint,
 } from '@/services/tts/providers/openaiCompatible';
+import {
+  ALIYUN_DASHSCOPE_DEFAULT_BASE_URL,
+  ALIYUN_DASHSCOPE_DEFAULT_MODEL,
+  ALIYUN_DASHSCOPE_INTL_BASE_URL,
+  ALIYUN_DASHSCOPE_MODEL_PRESETS,
+  ALIYUN_DASHSCOPE_US_BASE_URL,
+  ALIYUN_NLS_BASE_URL_PRESETS,
+  ALIYUN_NLS_DEFAULT_BASE_URL,
+  formatAliyunNlsCredentials,
+  isAliyunCosyVoiceModel,
+  parseAliyunNlsCredentials,
+} from '@/services/tts/providers/aliyunTTS';
 import {
   formatTencentCredentials,
   parseTencentCredentials,
@@ -34,6 +48,8 @@ const BASE_URL_PRESETS = [
   'https://api.siliconflow.cn/v1',
   'http://127.0.0.1:8880/v1',
   TENCENT_TTS_DEFAULT_BASE_URL,
+  ALIYUN_DASHSCOPE_DEFAULT_BASE_URL,
+  ALIYUN_NLS_DEFAULT_BASE_URL,
 ];
 
 const TENCENT_BASE_URL_PRESETS = [
@@ -44,8 +60,15 @@ const TENCENT_BASE_URL_PRESETS = [
   'https://tts.ap-beijing.tencentcloudapi.com',
 ];
 
+const ALIYUN_DASHSCOPE_BASE_URL_PRESETS = [
+  ALIYUN_DASHSCOPE_DEFAULT_BASE_URL,
+  ALIYUN_DASHSCOPE_INTL_BASE_URL,
+  ALIYUN_DASHSCOPE_US_BASE_URL,
+];
+
 const MODEL_PRESETS = ['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd', 'kokoro'];
 
+type ServiceKind = 'openai' | 'tencent' | 'aliyun-dashscope' | 'aliyun-nls';
 type Draft = Omit<CustomTTSService, 'id' | 'addedAt' | 'updatedAt'>;
 
 const Field: React.FC<{ id: string; label: string; children: React.ReactNode }> = ({
@@ -77,16 +100,40 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
   const [voiceCount, setVoiceCount] = useState<number | null>(null);
 
   const isTencent = isTencentCloudService(draft);
+  const isAliyunDashScope = isAliyunDashScopeService(draft);
+  const isAliyunNls = isAliyunNlsService(draft);
+  const serviceKind: ServiceKind = isTencent
+    ? 'tencent'
+    : isAliyunDashScope
+      ? 'aliyun-dashscope'
+      : isAliyunNls
+        ? 'aliyun-nls'
+        : 'openai';
+
   const tencentCreds = isTencent
     ? parseTencentCredentials(draft.apiKey)
     : { secretId: '', secretKey: '' };
+  const nlsCreds = isAliyunNls
+    ? parseAliyunNlsCredentials(draft.apiKey)
+    : { accessKeyId: '', accessKeySecret: '' };
 
   const canSave = isTencent
     ? !!draft.name.trim() &&
       !!draft.baseUrl.trim() &&
       !!tencentCreds.secretId &&
       !!tencentCreds.secretKey
-    : !!draft.name.trim() && !!draft.baseUrl.trim() && !!draft.model.trim();
+    : isAliyunDashScope
+      ? !!draft.name.trim() &&
+        !!draft.baseUrl.trim() &&
+        !!draft.model.trim() &&
+        !!draft.apiKey?.trim()
+      : isAliyunNls
+        ? !!draft.name.trim() &&
+          !!draft.baseUrl.trim() &&
+          !!draft.model.trim() &&
+          !!nlsCreds.accessKeyId &&
+          !!nlsCreds.accessKeySecret
+        : !!draft.name.trim() && !!draft.baseUrl.trim() && !!draft.model.trim();
 
   const update = (patch: Partial<Draft>) => {
     setDraft((d) => ({ ...d, ...patch }));
@@ -94,24 +141,47 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
     setVoiceCount(null);
   };
 
-  const handleProviderChange = (next: 'openai' | 'tencent') => {
+  const handleProviderChange = (next: ServiceKind) => {
+    const autoNames = new Set([
+      '',
+      _('Tencent Cloud TTS'),
+      _('Alibaba Cloud DashScope'),
+      _('Alibaba Cloud NLS'),
+    ]);
+    const preserveCustomName = !autoNames.has(draft.name.trim());
+
     if (next === 'tencent') {
-      const currentName = draft.name.trim();
       update({
-        name: currentName || _('Tencent Cloud TTS'),
+        name: preserveCustomName ? draft.name : _('Tencent Cloud TTS'),
         baseUrl: TENCENT_TTS_DEFAULT_BASE_URL,
         model: TENCENT_TTS_DEFAULT_MODEL,
         instructions: undefined,
         responseFormat: draft.responseFormat === 'wav' ? 'wav' : 'mp3',
         apiKey: isTencent ? draft.apiKey : '',
       });
-    } else {
-      const currentName = draft.name.trim();
+    } else if (next === 'aliyun-dashscope') {
       update({
-        name: currentName === _('Tencent Cloud TTS') ? '' : draft.name,
+        name: preserveCustomName ? draft.name : _('Alibaba Cloud DashScope'),
+        baseUrl: ALIYUN_DASHSCOPE_DEFAULT_BASE_URL,
+        model: ALIYUN_DASHSCOPE_DEFAULT_MODEL,
+        responseFormat: draft.responseFormat === 'wav' ? 'wav' : 'mp3',
+        apiKey: isAliyunDashScope ? draft.apiKey : '',
+      });
+    } else if (next === 'aliyun-nls') {
+      update({
+        name: preserveCustomName ? draft.name : _('Alibaba Cloud NLS'),
+        baseUrl: ALIYUN_NLS_DEFAULT_BASE_URL,
+        model: isAliyunNls ? draft.model : '',
+        instructions: undefined,
+        responseFormat: draft.responseFormat === 'wav' ? 'wav' : 'mp3',
+        apiKey: isAliyunNls ? draft.apiKey : '',
+      });
+    } else {
+      update({
+        name: preserveCustomName ? draft.name : '',
         baseUrl: BASE_URL_PRESETS[0]!,
         model: MODEL_PRESETS[0]!,
-        apiKey: isTencent ? '' : draft.apiKey,
+        apiKey: serviceKind === 'openai' ? draft.apiKey : '',
       });
     }
   };
@@ -121,12 +191,16 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
     name: draft.name.trim(),
     baseUrl: draft.baseUrl.trim(),
     model: isTencent ? draft.model.trim() || TENCENT_TTS_DEFAULT_MODEL : draft.model.trim(),
-    instructions: isTencent ? undefined : draft.instructions?.trim() || undefined,
-    responseFormat: isTencent
-      ? draft.responseFormat === 'wav'
-        ? 'wav'
-        : 'mp3'
-      : draft.responseFormat,
+    instructions:
+      isTencent || isAliyunNls || (isAliyunDashScope && isAliyunCosyVoiceModel(draft.model))
+        ? undefined
+        : draft.instructions?.trim() || undefined,
+    responseFormat:
+      isTencent || isAliyunNls || (isAliyunDashScope && isAliyunCosyVoiceModel(draft.model))
+        ? draft.responseFormat === 'wav'
+          ? 'wav'
+          : 'mp3'
+        : draft.responseFormat,
     // A cleared list stays '' rather than undefined, so it syncs.
     voices: draft.voices?.trim(),
   });
@@ -146,7 +220,11 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
       const voices = await provider.getAllVoices();
       const firstVoice = voices[0]!;
       const testLang =
-        firstVoice.lang && firstVoice.lang !== 'mul' ? firstVoice.lang : isTencent ? 'zh-CN' : 'en';
+        firstVoice.lang && firstVoice.lang !== 'mul'
+          ? firstVoice.lang
+          : isTencent || isAliyunDashScope || isAliyunNls
+            ? 'zh-CN'
+            : 'en';
       const { audio } = await provider.synthesize(
         {
           lang: testLang,
@@ -195,6 +273,26 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
   )
     ? draft.model
     : TENCENT_TTS_DEFAULT_MODEL;
+  const isDashScopeCosy = isAliyunDashScope && isAliyunCosyVoiceModel(draft.model);
+  const baseUrlPresets = isTencent
+    ? TENCENT_BASE_URL_PRESETS
+    : isAliyunDashScope
+      ? ALIYUN_DASHSCOPE_BASE_URL_PRESETS
+      : isAliyunNls
+        ? ALIYUN_NLS_BASE_URL_PRESETS
+        : BASE_URL_PRESETS;
+  const showInstructions =
+    !isFishService(draft) &&
+    !isElevenLabsService(draft) &&
+    !isTencent &&
+    !isAliyunNls &&
+    !isDashScopeCosy;
+  const showFormat =
+    !isMiMoService(draft) &&
+    !isFishService(draft) &&
+    !isElevenLabsService(draft) &&
+    (!isAliyunDashScope || isDashScopeCosy);
+  const mp3WavOnly = isTencent || isAliyunNls || isDashScopeCosy;
 
   return (
     <div className='my-4 w-full space-y-6'>
@@ -210,12 +308,14 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
       <BoxedList>
         <SettingsRow label={_('Service Type')}>
           <SettingsSelect
-            value={isTencent ? 'tencent' : 'openai'}
-            onChange={(e) => handleProviderChange(e.target.value as 'openai' | 'tencent')}
+            value={serviceKind}
+            onChange={(e) => handleProviderChange(e.target.value as ServiceKind)}
             ariaLabel={_('Service Type')}
             options={[
               { value: 'openai', label: _('OpenAI-Compatible') },
               { value: 'tencent', label: _('Tencent Cloud TTS') },
+              { value: 'aliyun-dashscope', label: _('Alibaba Cloud DashScope') },
+              { value: 'aliyun-nls', label: _('Alibaba Cloud NLS') },
             ]}
           />
         </SettingsRow>
@@ -226,7 +326,15 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
             className={inputClass}
             value={draft.name}
             onChange={(e) => update({ name: e.target.value })}
-            placeholder={isTencent ? _('Tencent Cloud TTS') : 'OpenAI'}
+            placeholder={
+              isTencent
+                ? _('Tencent Cloud TTS')
+                : isAliyunDashScope
+                  ? _('Alibaba Cloud DashScope')
+                  : isAliyunNls
+                    ? _('Alibaba Cloud NLS')
+                    : 'OpenAI'
+            }
           />
         </Field>
         <Field id='tts-base-url' label={_('Base URL')}>
@@ -238,10 +346,10 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
             value={draft.baseUrl}
             onChange={(e) => update({ baseUrl: e.target.value })}
             list='custom-tts-base-urls'
-            placeholder={isTencent ? TENCENT_TTS_DEFAULT_BASE_URL : BASE_URL_PRESETS[0]}
+            placeholder={baseUrlPresets[0]}
           />
           <datalist id='custom-tts-base-urls'>
-            {(isTencent ? TENCENT_BASE_URL_PRESETS : BASE_URL_PRESETS).map((url) => (
+            {baseUrlPresets.map((url) => (
               <option key={url} value={url} />
             ))}
           </datalist>
@@ -292,6 +400,53 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
               />
             </SettingsRow>
           </>
+        ) : isAliyunNls ? (
+          <>
+            <Field id='tts-appkey' label='AppKey'>
+              <input
+                id='tts-appkey'
+                type='text'
+                dir='ltr'
+                className={`${inputClass} rtl:text-right`}
+                value={draft.model}
+                onChange={(e) => update({ model: e.target.value })}
+                placeholder='AppKey'
+                autoComplete='off'
+              />
+            </Field>
+            <Field id='tts-access-key-id' label='AccessKey ID'>
+              <input
+                id='tts-access-key-id'
+                type='text'
+                dir='ltr'
+                className={`${inputClass} rtl:text-right`}
+                value={nlsCreds.accessKeyId}
+                onChange={(e) =>
+                  update({
+                    apiKey: formatAliyunNlsCredentials(e.target.value, nlsCreds.accessKeySecret),
+                  })
+                }
+                placeholder='LTAI...'
+                autoComplete='off'
+              />
+            </Field>
+            <Field id='tts-access-key-secret' label='AccessKey Secret'>
+              <input
+                id='tts-access-key-secret'
+                type='password'
+                dir='ltr'
+                className={`${inputClass} rtl:text-right`}
+                value={nlsCreds.accessKeySecret}
+                onChange={(e) =>
+                  update({
+                    apiKey: formatAliyunNlsCredentials(nlsCreds.accessKeyId, e.target.value),
+                  })
+                }
+                placeholder='AccessKey Secret'
+                autoComplete='off'
+              />
+            </Field>
+          </>
         ) : (
           <>
             <Field id='tts-api-key' label={_('API Key')}>
@@ -303,7 +458,7 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
                 // A cleared key stays '' rather than undefined: it syncs, so
                 // other devices drop it too.
                 onChange={(e) => update({ apiKey: e.target.value })}
-                placeholder={_('Optional for local servers')}
+                placeholder={isAliyunDashScope ? 'sk-...' : _('Optional for local servers')}
                 autoComplete='off'
               />
             </Field>
@@ -315,12 +470,14 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
                 value={draft.model}
                 onChange={(e) => update({ model: e.target.value })}
                 list='custom-tts-models'
-                placeholder={MODEL_PRESETS[0]}
+                placeholder={isAliyunDashScope ? ALIYUN_DASHSCOPE_DEFAULT_MODEL : MODEL_PRESETS[0]}
               />
               <datalist id='custom-tts-models'>
-                {MODEL_PRESETS.map((model) => (
-                  <option key={model} value={model} />
-                ))}
+                {(isAliyunDashScope ? ALIYUN_DASHSCOPE_MODEL_PRESETS : MODEL_PRESETS).map(
+                  (model) => (
+                    <option key={model} value={model} />
+                  ),
+                )}
               </datalist>
             </Field>
           </>
@@ -335,11 +492,17 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
             placeholder={
               isTencent
                 ? _('Leave blank for built-in voices, or enter VoiceType IDs (e.g. 101001, 501000)')
-                : 'Kore, Puck, Zephyr'
+                : isAliyunDashScope
+                  ? isDashScopeCosy
+                    ? 'longxiaochun, longxiaoxia, longshu'
+                    : 'Cherry, Serena, Ethan'
+                  : isAliyunNls
+                    ? 'xiaoyun, ruoxi, emily'
+                    : 'Kore, Puck, Zephyr'
             }
           />
         </Field>
-        {!isFishService(draft) && !isElevenLabsService(draft) && !isTencent && (
+        {showInstructions && (
           <Field id='tts-instructions' label={_('Instructions')}>
             <textarea
               id='tts-instructions'
@@ -351,11 +514,11 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
             />
           </Field>
         )}
-        {!isMiMoService(draft) && !isFishService(draft) && !isElevenLabsService(draft) && (
+        {showFormat && (
           <SettingsRow label={_('Format')}>
             <SettingsSelect
               value={
-                isTencent
+                mp3WavOnly
                   ? draft.responseFormat === 'wav'
                     ? 'wav'
                     : 'mp3'
@@ -366,7 +529,7 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
               }
               ariaLabel={_('Format')}
               options={
-                isTencent
+                mp3WavOnly
                   ? [
                       { value: 'mp3', label: 'MP3' },
                       { value: 'wav', label: 'WAV' },

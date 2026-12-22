@@ -12,6 +12,16 @@ import { getAIFetch } from '@/services/ai/utils/httpFetch';
 import type { CustomTTSService } from '@/types/customTTS';
 import { MULTILINGUAL_LANG, type TTSVoice, type TTSVoicesGroup } from '../types';
 import {
+  aliyunDashScopeEndpoint,
+  aliyunNlsEndpoint,
+  getAliyunDashScopeVoices,
+  getAliyunNlsVoices,
+  isAliyunDashScopeService,
+  isAliyunNlsService,
+  synthesizeAliyunDashScope,
+  synthesizeAliyunNls,
+} from './aliyunTTS';
+import {
   isTencentCloudService,
   parseTencentVoices,
   synthesizeTencentCloud,
@@ -25,7 +35,7 @@ import {
   type SpeechSynthesisResult,
 } from './types';
 
-export { isTencentCloudService };
+export { isAliyunDashScopeService, isAliyunNlsService, isTencentCloudService };
 
 export const CUSTOM_TTS_PROVIDER_ID = 'custom-tts';
 
@@ -104,10 +114,13 @@ export const customVoiceId = (serviceId: string, voice: string) => `${serviceId}
 const endpoint = (service: CustomTTSService, path: string) =>
   `${service.baseUrl.replace(/(\/audio\/(speech|voices))?\/*$/, '')}${path}`;
 
-// MiMo's, Fish's, ElevenLabs' and Tencent Cloud's endpoints are known, so the
-// path typed into their base URL is ignored. ElevenLabs names the voice in the path.
+// MiMo's, Fish's, ElevenLabs', Tencent Cloud's and Alibaba Cloud's endpoints
+// are known, so the path typed into their base URL is ignored. ElevenLabs names
+// the voice in the path.
 export const speechEndpoint = (service: CustomTTSService, voice = '{voice_id}') => {
   if (isTencentCloudService(service)) return tencentCloudEndpoint(service);
+  if (isAliyunDashScopeService(service)) return aliyunDashScopeEndpoint(service);
+  if (isAliyunNlsService(service)) return aliyunNlsEndpoint(service);
   if (isMiMoService(service)) return new URL('/v1/chat/completions', service.baseUrl).href;
   if (isFishService(service)) return new URL('/v1/tts/stream/with-timestamp', service.baseUrl).href;
   if (isElevenLabsService(service)) {
@@ -408,6 +421,8 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
   // The voices a service offers: the names typed for it, else the list it gives.
   async #serviceVoices(service: CustomTTSService): Promise<ListedVoice[]> {
     if (isTencentCloudService(service)) return parseTencentVoices(service.voices);
+    if (isAliyunDashScopeService(service)) return getAliyunDashScopeVoices(service);
+    if (isAliyunNlsService(service)) return getAliyunNlsVoices(service);
     const typed = service.voices?.split(',').flatMap((name) => name.trim() || []);
     if (typed?.length) return typed.map((name) => ({ name }));
     if (isMiMoService(service)) return MIMO_VOICES;
@@ -472,6 +487,12 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
     const { service, voice } = resolved;
     if (isTencentCloudService(service)) {
       return await synthesizeTencentCloud(service, voice, req, signal);
+    }
+    if (isAliyunDashScopeService(service)) {
+      return await synthesizeAliyunDashScope(service, voice, req, signal);
+    }
+    if (isAliyunNlsService(service)) {
+      return await synthesizeAliyunNls(service, voice, req, signal);
     }
     const isMiMo = isMiMoService(service);
     const isFish = isFishService(service);

@@ -163,5 +163,7 @@
   "Service Type": "Service Type",
   "OpenAI-Compatible": "OpenAI-Compatible",
   "Tencent Cloud TTS": "Tencent Cloud TTS",
+  "Alibaba Cloud DashScope": "Alibaba Cloud DashScope (Qwen / CosyVoice)",
+  "Alibaba Cloud NLS": "Alibaba Cloud NLS (Intelligent Speech)",
   "Leave blank for built-in voices, or enter VoiceType IDs (e.g. 101001, 501000)": "Leave blank for built-in voices, or enter VoiceType IDs (e.g. 101001, 501000)"
 }
