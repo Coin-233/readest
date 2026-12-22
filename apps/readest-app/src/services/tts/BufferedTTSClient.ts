@@ -3,6 +3,7 @@ import { TTSClient, TTSCapabilities, TTSMessageEvent } from './TTSClient';
 import { TTSWordBoundary } from '@/libs/edgeTTS';
 import { MULTILINGUAL_LANG, TTSGranularity, TTSMark, TTSVoice } from './types';
 import { AppService } from '@/types/system';
+import { speechLangCode } from '@/utils/lang';
 import { parseSSMLMarks } from '@/utils/ssml';
 import type { TTSController } from './TTSController';
 import { TTSUtils } from './TTSUtils';
@@ -71,7 +72,7 @@ interface ChunkMeta {
   trimStartSec: number;
   trimmedDurationSec: number;
   // The exact synthesis request, for manifest key recording at chunk-start.
-  req?: SpeechSynthesisRequest;
+  req: SpeechSynthesisRequest;
 }
 
 type SpeakQueueEvent =
@@ -108,6 +109,7 @@ export class BufferedTTSClient implements TTSClient {
   #primaryLang = 'en';
   #speakingLang = '';
   #currentVoiceId = '';
+  #downloadVoice?: { lang: string; id: string };
   #rate = 1.0;
   #pitch = 1.0;
   #sentenceGapSec = DEFAULT_SENTENCE_GAP_SEC;
@@ -216,7 +218,19 @@ export class BufferedTTSClient implements TTSClient {
     }
   };
 
+  // A library batch keeps the voice shown when it was queued, even if
+  // playback changes the saved preference between sentences.
+  async selectDownloadVoice(lang: string) {
+    const id = await this.getVoiceIdFromLang(lang);
+    if (!id) return;
+    this.#downloadVoice = { lang: speechLangCode(lang), id };
+    return this.voices.find((voice) => voice.id === id);
+  }
+
   getVoiceIdFromLang = async (lang: string) => {
+    if (this.#downloadVoice && speechLangCode(lang) === this.#downloadVoice.lang) {
+      return this.#downloadVoice.id;
+    }
     // A multilingual voice is remembered under its own language and reads any.
     const preferredVoiceId =
       TTSUtils.getPreferredVoice(this.name, lang) ??
@@ -303,10 +317,20 @@ export class BufferedTTSClient implements TTSClient {
           // The audio says whether the sentence has words to follow.
           const hasWords = meta.boundaries.length > 0;
           const located = this.controller?.dispatchSpeakMark(meta.mark, false, hasWords);
-          if (located && meta.req && this.provider instanceof CachingProvider) {
-            // The sentence audibly played: record its cache key against the
-            // section manifest so a fully covered section can compact.
-            void this.provider.recordMark(located.sectionIndex, located.ordinal, meta.req);
+          // A sentence a tag splits plays in several chunks under one mark.
+          const parts = marks.filter((mark) => mark.name === meta.mark.name);
+          const played = chunkMeta.filter((chunk) => chunk.mark.name === meta.mark.name);
+          if (
+            located &&
+            meta.mark === parts.at(-1) &&
+            played.length === parts.length &&
+            this.provider instanceof CachingProvider
+          ) {
+            // The sentence audibly played, every part of it: record its cache
+            // keys against the section manifest so a fully covered section
+            // can compact.
+            const reqs = played.map((chunk) => chunk.req);
+            void this.provider.recordMark(located.sectionIndex, located.ordinal, reqs);
           }
           this.#startWordTracking(generation, event.index, meta);
           yield {
@@ -825,8 +849,8 @@ export class BufferedTTSClient implements TTSClient {
   // Synthesize one sentence into the cache (a hit is a no-op) and record its
   // key against the section manifest. Resolves the voice exactly as live
   // playback does, so the computed key matches. A sentence that a tag splits
-  // is synthesized part by part, as playback speaks it, and recorded under
-  // its last part's key, as playback records it, once every part is in the
+  // is synthesized part by part, as playback speaks it, and recorded with
+  // every part's key, as playback records it, once every part is in the
   // store (a failed cache write still returns the audio). Returns whether
   // audio is now cached for it.
   async warmSentence(
@@ -964,11 +988,21 @@ export class BufferedTTSClient implements TTSClient {
     return this.#speakingLang;
   }
 
+  get providerLabel() {
+    return this.provider.label;
+  }
+
+  // A library download never started a player. Stopping the native player
+  // here would interrupt the book the user is listening to.
+  async closeProvider(): Promise<void> {
+    await this.provider.shutdown?.();
+  }
+
   async shutdown(): Promise<void> {
     await this.stopInternal();
     this.#preparedChunks.clear();
     await this.#player.shutdown();
-    await this.provider.shutdown?.();
+    await this.closeProvider();
     this.initialized = false;
     this.voices = [];
   }

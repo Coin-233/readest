@@ -5,6 +5,7 @@ import {
   inferLangFromScript,
   isSameLang,
   isValidLang,
+  speechLangCode,
 } from './lang';
 
 const cleanTextContent = (text: string) =>
@@ -285,13 +286,11 @@ export const filterSSMLWithLang = (
 ): string => {
   const mainLang = parseSSMLLang(ssml, primaryLang);
 
-  // Normalize target language
-  const normalizedTarget = code6392to6391(targetLang.toLowerCase()) || targetLang.toLowerCase();
+  const filterCode = (lang: string) => speechLangCode(code6392to6391(lang.toLowerCase()) || lang);
+  const target = filterCode(targetLang);
+  const matchesTarget = (lang: string) => filterCode(lang) === target;
 
-  const matchesTarget = (lang: string) =>
-    isSameLang(code6392to6391(lang.toLowerCase()) || lang.toLowerCase(), normalizedTarget);
-
-  if (isSameLang(normalizedTarget, mainLang)) {
+  if (speechLangCode(mainLang) === target) {
     return removeLanguageBlocks(ssml, matchesTarget);
   }
 

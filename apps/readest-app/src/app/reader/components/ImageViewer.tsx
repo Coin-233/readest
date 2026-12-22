@@ -318,9 +318,15 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     setSwipeOffset({ x: 0, y: 0 });
   }, [src, measureFit, cancelSwipeAnimations]);
 
+  // Android's navigation buttons move some time after a rotation (#9231).
   useEffect(() => {
     window.addEventListener('resize', measureFit);
-    return () => window.removeEventListener('resize', measureFit);
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measureFit) : null;
+    if (containerRef.current) observer?.observe(containerRef.current);
+    return () => {
+      window.removeEventListener('resize', measureFit);
+      observer?.disconnect();
+    };
   }, [measureFit]);
 
   // Commit a settled zoom into the layout size (see the `fitSize` note). The
@@ -1226,7 +1232,7 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
         tabIndex={-1}
         role='button'
         aria-label={_('Image viewer')}
-        className='no-context-menu fixed inset-0 z-50 flex touch-none items-center justify-center outline-hidden'
+        className='image-viewer no-context-menu fixed inset-0 z-50 flex touch-none items-center justify-center outline-hidden'
         onKeyDown={handleKeyDown}
         onWheel={handleWheel}
         onTouchMove={onTouchMove}

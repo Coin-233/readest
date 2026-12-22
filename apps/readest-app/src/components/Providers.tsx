@@ -2,6 +2,7 @@
 
 import '@/utils/polyfill';
 import i18n from '@/i18n/i18n';
+import dynamic from 'next/dynamic';
 import { useEffect } from 'react';
 import { IconContext } from 'react-icons';
 import { AuthProvider } from '@/context/AuthContext';
@@ -35,6 +36,7 @@ import { cryptoSession } from '@/libs/crypto/session';
 import { useAppLockStore } from '@/store/appLockStore';
 import { initSettingsSync } from '@/services/sync/replicaSettingsSync';
 
+const OnScreenKeyboard = dynamic(() => import('@/components/OnScreenKeyboard'), { ssr: false });
 const Providers = ({ children }: { children: React.ReactNode }) => {
   const { envConfig, appService } = useEnv();
   const { applyUILanguage } = useSettingsStore();
@@ -200,6 +202,7 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
                 <AppLockDialog />
                 {showAppLockScreen && <AppLockScreen />}
                 <WindowOutline />
+                {!appService.hasKeyboard && <OnScreenKeyboard />}
               </CommandPaletteProvider>
             </DropdownProvider>
           </SyncProvider>

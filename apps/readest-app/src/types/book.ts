@@ -27,7 +27,9 @@ export type BookFormat =
   // Streaming audiobook from an OPDS catalog; filePath is opdsaudio://<encoded entry> (#6224)
   | 'OPDSAUDIO'
   // Streaming audiobook from BookOrbit's audiobook API; filePath is bookorbit://<bookId> (#6224)
-  | 'BOOKORBIT';
+  | 'BOOKORBIT'
+  // An audiobook imported from an M4B file and stored on the device (#9153)
+  | 'M4B';
 // A `form` note is the answer in one of the book's own form fields (see
 // app/reader/utils/formFields); it is listed nowhere.
 export type BookNoteType = 'bookmark' | 'annotation' | 'excerpt' | 'notebook' | 'ink' | 'form';
@@ -291,6 +293,7 @@ export interface BookLayout {
   scrolled: boolean;
   scrolledDirection: 'vertical' | 'horizontal';
   webtoonMode: boolean;
+  trimComicMargins: boolean;
   /* Fixed-layout only: freeze the horizontal pan offset of a zoomed page so it
      can't drift sideways out of alignment while scrolling (#5976). */
   lockHorizontalPan: boolean;
@@ -364,6 +367,7 @@ export interface BookStyle {
   invertImgColorInDark: boolean;
   transparentImageBackground: boolean;
   applyThemeToPDF: boolean;
+  trimPDFMargins: boolean;
   contrast: number;
 }
 

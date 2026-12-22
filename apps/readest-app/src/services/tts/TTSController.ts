@@ -55,6 +55,7 @@ import {
   isValidLang,
   normalizedLangCode,
   resolveSectionSpeechLang,
+  speechLangCode,
 } from '@/utils/lang';
 import { normalizeLyricText } from '@/utils/ttsLyrics';
 import {
@@ -150,6 +151,9 @@ const manifestMark = (s: { blockIndex: number; markName: string; range: Range })
   label: `${s.blockIndex}:${s.markName}`,
   text: bookText(s.range),
 });
+
+// The view and a download's copy of a section can differ in whitespace.
+const normalizeSpace = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 const isSameRange = (a: Range, b: Range) =>
   a.startContainer.ownerDocument === b.startContainer.ownerDocument &&
@@ -287,8 +291,10 @@ export class TTSController extends EventTarget {
   #sectionTimeline: SectionTimeline | null = null;
   #timelineSectionIndex: number = -1;
   // The section manifest ordinal of each timeline sentence, -1 for one that
-  // is never spoken. Set with #sectionTimeline.
+  // is not listed, and the text listed at each ordinal. Set with
+  // #sectionTimeline, or once the section is listed.
   #manifestOrdinals: number[] = [];
+  #manifestTexts: string[] = [];
   #currentSentenceIndex: number = -1;
   #seekByQueue: Promise<void> = Promise.resolve();
   // Set while an utterance has been handed to the client but no audio has been
@@ -406,6 +412,8 @@ export class TTSController extends EventTarget {
 
   options: TTSHighlightOptions = { style: 'highlight', color: 'gray' };
 
+  readonly #cacheStore: ReturnType<typeof createBookTTSCacheStore>;
+
   constructor(
     appService: AppService | null,
     view: FoliateView,
@@ -422,6 +430,7 @@ export class TTSController extends EventTarget {
       appService,
       () => this.bookKey?.split('-')[0] || null,
     );
+    this.#cacheStore = cacheStore;
     this.ttsEdgeClient = new EdgeTTSClient(this, appService, cacheStore);
     this.#readestProvider = new ReadestVoiceProvider(this);
     this.ttsReadestClient = new BufferedTTSClient(
@@ -581,8 +590,8 @@ export class TTSController extends EventTarget {
   // would replay the previous paragraph.
   async attachView(view: FoliateView, bindings: TTSViewBindings): Promise<void> {
     const epoch = ++this.#attachEpoch;
-    const oldTts = this.#getTts();
-    const sectionIndex = Math.max(this.#ttsSectionIndex, 0);
+    const readingIndex = this.#ttsSectionIndex;
+    const sectionIndex = Math.max(readingIndex, 0);
 
     // Prep (no controller state mutated): resolve the section document from
     // the new view, preferring its rendered primary content.
@@ -623,8 +632,12 @@ export class TTSController extends EventTarget {
 
     // A detach (new view closed) or a newer attach superseded this one.
     if (epoch !== this.#attachEpoch) return;
+    // Reading went on to another section during prep: attach to that one.
+    if (this.#ttsSectionIndex !== readingIndex) return this.attachView(view, bindings);
 
-    // Synchronous swap.
+    // Synchronous swap. While the section is still opening, the old text is
+    // the last section's and has no place in this one.
+    const oldTts = this.#ttsTextSectionIndex === sectionIndex ? this.#getTts() : null;
     this.view = view;
     this.bookKey = bindings.bookKey;
     this.preprocessCallback = bindings.preprocessCallback;
@@ -1425,29 +1438,56 @@ export class TTSController extends EventTarget {
     timeline.setRate(this.ttsRate);
     this.#sectionTimeline = timeline;
     this.#timelineSectionIndex = sectionIndex;
-    // Tell the cache which sentences make up this section (ordinal-keyed);
-    // once every ordinal has a recorded synthesis key, the section can be
-    // compacted into one pack file. Only the speakable ones, exactly as a
-    // chapter download lists them: a different list would replace the
-    // download's manifest, and the downloaded chapter would read as partial.
+    this.#manifestOrdinals = [];
+    this.#manifestTexts = [];
+    void this.#registerManifest(this.ttsClient, doc, timeline, sentences, sectionIndex);
+    return timeline;
+  }
+
+  // Tell the cache which sentences make up this section (ordinal-keyed); once
+  // every ordinal has a recorded synthesis key, the section can be compacted
+  // into one pack file. Exactly the sentences a chapter download lists: a
+  // different list would replace the download's, and the downloaded chapter
+  // would read as partial. A download reads a fresh copy of the section, so
+  // when the page holds Translation's text, or Read Aloud text leaves some of
+  // the book out, list the section the way a download does. Otherwise the
+  // page's speakable sentences are that list, and much cheaper to read.
+  async #registerManifest(
+    client: TTSClient,
+    doc: Document,
+    timeline: SectionTimeline,
+    sentences: TimelineSentence[],
+    sectionIndex: number,
+  ): Promise<void> {
+    if (!client.registerSectionManifest) return;
+    const marks =
+      this.ttsTargetLang || doc.querySelector('.translation-target')
+        ? (await this.#listSection(sectionIndex, client))?.map(({ mark }) => mark)
+        : sentences.filter((s) => isSpeakable(s.range.toString())).map(manifestMark);
+    if (!marks || this.#sectionTimeline !== timeline) return;
+    const ordinalOf = new Map(marks.map(({ label }, ordinal) => [label, ordinal]));
+    this.#manifestTexts = marks.map(({ text }) => normalizeSpace(text));
     const spoken: TimelineSentence[] = [];
     this.#manifestOrdinals = sentences.map((s) => {
-      if (!isSpeakable(s.range.toString())) return -1;
-      spoken.push(s);
-      return spoken.length - 1;
+      const ordinal = ordinalOf.get(`${s.blockIndex}:${s.markName}`) ?? -1;
+      if (ordinal >= 0 && this.#isListedText(ordinal, s.range)) spoken[ordinal] = s;
+      return ordinal;
     });
-    const registered = this.ttsClient.registerSectionManifest?.(
-      sectionIndex,
-      spoken.map(manifestMark),
-    );
-    // Off the critical path: pull cached per-sentence durations (downloaded
-    // or previously played audio) into the duration store, so a fully cached
-    // chapter reports a fully measured timeline — without this the buffered
-    // bar showed an "unbuffered" tail on downloaded chapters until every
-    // sentence had been replayed. Read once the manifest is registered: until
-    // then a changed one still gives the old sentences' durations.
-    void this.#hydrateTimelineDurations(timeline, spoken, sectionIndex, registered);
-    return timeline;
+    const registered = client.registerSectionManifest(sectionIndex, marks);
+    // Pull cached per-sentence durations (downloaded or previously played
+    // audio) into the duration store, so a fully cached chapter reports a
+    // fully measured timeline — without this the buffered bar showed an
+    // "unbuffered" tail on downloaded chapters until every sentence had been
+    // replayed. Read once the manifest is registered: until then a changed one
+    // still gives the old sentences' durations.
+    await this.#hydrateTimelineDurations(timeline, spoken, sectionIndex, registered);
+  }
+
+  // Whether a sentence of the page reads as the one listed at this ordinal. A
+  // sentence that runs on into Translation's text doesn't, and neither does
+  // one translated after the section was listed.
+  #isListedText(ordinal: number, range: Range): boolean {
+    return this.#manifestTexts[ordinal] === normalizeSpace(bookText(range));
   }
 
   async #hydrateTimelineDurations(
@@ -1487,97 +1527,144 @@ export class TTSController extends EventTarget {
     return this.ttsEdgeClient;
   }
 
+  // Library downloads need only the remembered synthetic voice, never a
+  // playback session, media overlay, or the system speech engine.
+  async initDownloads(lang: string) {
+    const preferred = TTSUtils.getPreferredClient(lang);
+    const storage = this.#cacheStore?.canStoreDownloads();
+    this.ttsLang = lang;
+    for (const client of [this.ttsReadestClient, this.ttsCustomClient, this.ttsEdgeClient]) {
+      if (client !== this.ttsEdgeClient && client.name !== preferred) continue;
+      const [available, initialized] = await Promise.all([
+        storage,
+        withinEngineTimeout(client.init(), false),
+      ]);
+      if (!available) break;
+      if (!initialized) continue;
+      client.setPrimaryLang(lang);
+      const voice = await client.selectDownloadVoice(this.ttsTargetLang || lang);
+      if (!voice) continue;
+      this.ttsClient = client;
+      return { provider: client.providerLabel, voice };
+    }
+    throw new Error('Audio downloads unavailable');
+  }
+
+  // A quick dismissal can race the initial status read. A closed OPFS
+  // handle cannot serve the remaining queries in that read.
+  #downloadQueries = new Set<Promise<unknown>>();
+
+  async #trackQuery<T>(query: Promise<T>) {
+    this.#downloadQueries.add(query);
+    try {
+      return await query;
+    } finally {
+      this.#downloadQueries.delete(query);
+    }
+  }
+
+  async closeDownloads() {
+    await Promise.allSettled(this.#downloadQueries);
+    await this.#downloadClient().closeProvider();
+  }
+
   canDownload(): boolean {
     return this.#downloadClient().canDownload();
+  }
+
+  // The sentences of a section a chapter download synthesizes, read from a
+  // fresh copy of the section, so never the text Translation adds to the page.
+  // Listening registers them too when its page differs from the book.
+  async #listSection(
+    sectionIndex: number,
+    client: TTSClient,
+  ): Promise<DownloadableSentence[] | null> {
+    const section = this.view.book.sections?.[sectionIndex];
+    if (!section?.createDocument) return null;
+    try {
+      // Same transformed document as live playback, or the synthesized
+      // text (and its cache keys) would diverge from what gets spoken.
+      const doc = await this.#createSectionDoc(section);
+      const declaredDocLang =
+        doc.documentElement?.getAttribute('lang') ||
+        doc.documentElement?.getAttribute('xml:lang') ||
+        this.view.language?.canonical ||
+        '';
+      const sectionLang = resolveSectionSpeechLang(
+        declaredDocLang || this.ttsLang || undefined,
+        doc.body?.textContent || '',
+        this.#autoDetectLang,
+      );
+      const parseOptions: ParseSSMLMarksOptions = {
+        autoDetectLang: this.#autoDetectLang,
+        sectionLang: sectionLang || undefined,
+        declaredDocLang: declaredDocLang || undefined,
+      };
+      const { TTS, getSentences } = await import('foliate-js/tts.js');
+      const { textWalker } = await import('foliate-js/text-walker.js');
+      const nodeFilter = this.#createNodeFilter();
+      let granularity: TTSGranularity =
+        this.view.language.isCJK || (this.#autoDetectLang && isCJKLang(sectionLang))
+          ? 'sentence'
+          : 'word';
+      const supported = client.getGranularities();
+      if (!supported.includes(granularity)) granularity = supported[0]!;
+
+      const speakable: SectionMark[] = [];
+      for (const entry of getSentences(doc, textWalker, nodeFilter, granularity)) {
+        if (isSpeakable(entry.range.toString())) speakable.push(manifestMark(entry));
+      }
+      // Per-sentence language + preprocessed text: identical to what
+      // playback synthesizes, so the computed cache keys match. A no-op
+      // highlighter: this throwaway instance only generates SSML and must
+      // never draw on the live view.
+      const tts = new TTS(doc, textWalker, nodeFilter, () => {}, granularity);
+      // Marks by the label of their sentence, as playback locates them. A
+      // sentence can have several (an <em> it starts in, or a span in
+      // another language, splits it) or none (Read Aloud text left it out).
+      const parts = new Map<string, { lang: string; text: string }[]>();
+      let raw = tts.start();
+      for (let blockIndex = 0; raw; blockIndex++) {
+        const ssml = await this.#preprocessSSML(raw, true);
+        for (const mark of ssml
+          ? parseSSMLMarks(ssml, this.ttsLang || 'en', parseOptions).marks
+          : []) {
+          const label = `${blockIndex}:${mark.name}`;
+          const part = { lang: mark.language, text: mark.text };
+          parts.set(label, [...(parts.get(label) ?? []), part]);
+        }
+        raw = tts.next();
+      }
+      // The sentences with something to say, with contiguous ordinals so
+      // the manifest is exactly what gets recorded.
+      const out: DownloadableSentence[] = [];
+      for (const sentence of speakable) {
+        const sentenceParts = parts.get(sentence.label);
+        if (sentenceParts) out.push({ ordinal: out.length, mark: sentence, parts: sentenceParts });
+      }
+      return out;
+    } catch (err) {
+      console.warn('TTS enumeration failed for section', sectionIndex, err);
+      return null;
+    }
   }
 
   getTTSDownloader(): TTSDownloader | null {
     const client = this.#downloadClient();
     if (!client.canDownload()) return null;
     const enumerator: SectionEnumerator = {
-      enumerateSection: async (sectionIndex: number) => {
-        const sections = this.view.book.sections;
-        const section = sections?.[sectionIndex];
-        if (!section?.createDocument) return null;
-        try {
-          // Same transformed document as live playback, or the synthesized
-          // text (and its cache keys) would diverge from what gets spoken.
-          const doc = await this.#createSectionDoc(section);
-          const declaredDocLang =
-            doc.documentElement?.getAttribute('lang') ||
-            doc.documentElement?.getAttribute('xml:lang') ||
-            this.view.language?.canonical ||
-            '';
-          const sectionLang = resolveSectionSpeechLang(
-            declaredDocLang || this.ttsLang || undefined,
-            doc.body?.textContent || '',
-            this.#autoDetectLang,
-          );
-          const parseOptions: ParseSSMLMarksOptions = {
-            autoDetectLang: this.#autoDetectLang,
-            sectionLang: sectionLang || undefined,
-            declaredDocLang: declaredDocLang || undefined,
-          };
-          const { TTS, getSentences } = await import('foliate-js/tts.js');
-          const { textWalker } = await import('foliate-js/text-walker.js');
-          const nodeFilter = this.#createNodeFilter();
-          let granularity: TTSGranularity =
-            this.view.language.isCJK || (this.#autoDetectLang && isCJKLang(sectionLang))
-              ? 'sentence'
-              : 'word';
-          const supported = client.getGranularities();
-          if (!supported.includes(granularity)) granularity = supported[0]!;
-
-          const speakable: SectionMark[] = [];
-          for (const entry of getSentences(doc, textWalker, nodeFilter, granularity)) {
-            if (isSpeakable(entry.range.toString())) speakable.push(manifestMark(entry));
-          }
-          // Per-sentence language + preprocessed text: identical to what
-          // playback synthesizes, so the computed cache keys match. A no-op
-          // highlighter: this throwaway instance only generates SSML and must
-          // never draw on the live view.
-          const tts = new TTS(doc, textWalker, nodeFilter, () => {}, granularity);
-          // Marks by the label of their sentence, as playback locates them. A
-          // sentence can have several (an <em> it starts in, or a span in
-          // another language, splits it) or none (Read Aloud text left it out).
-          const parts = new Map<string, { lang: string; text: string }[]>();
-          let raw = tts.start();
-          for (let blockIndex = 0; raw; blockIndex++) {
-            const ssml = await this.#preprocessSSML(raw, true);
-            for (const mark of ssml
-              ? parseSSMLMarks(ssml, this.ttsLang || 'en', parseOptions).marks
-              : []) {
-              const label = `${blockIndex}:${mark.name}`;
-              const part = { lang: mark.language, text: mark.text };
-              parts.set(label, [...(parts.get(label) ?? []), part]);
-            }
-            raw = tts.next();
-          }
-          // The sentences with something to say, with contiguous ordinals so
-          // the manifest is exactly what gets recorded.
-          const out: DownloadableSentence[] = [];
-          for (const sentence of speakable) {
-            const sentenceParts = parts.get(sentence.label);
-            if (sentenceParts)
-              out.push({ ordinal: out.length, mark: sentence, parts: sentenceParts });
-          }
-          return out;
-        } catch (err) {
-          console.warn('TTS download enumeration failed for section', sectionIndex, err);
-          return null;
-        }
-      },
+      enumerateSection: (sectionIndex: number) => this.#listSection(sectionIndex, client),
     };
     return new TTSDownloader(enumerator, client);
   }
 
   // Per-section download status keyed by section index, for the podcast UI.
   async getSectionCacheStatuses() {
-    return this.#downloadClient().getSectionCacheStatuses();
+    return this.#trackQuery(this.#downloadClient().getSectionCacheStatuses());
   }
 
   async getCacheBytes() {
-    return this.#downloadClient().getCacheBytes();
+    return this.#trackQuery(this.#downloadClient().getCacheBytes());
   }
 
   async beginDownloadSections(sections: number[]) {
@@ -1593,7 +1680,7 @@ export class TTSController extends EventTarget {
   }
 
   async clearDownloads() {
-    await this.#downloadClient().clearDownloads();
+    await this.#trackQuery(this.#downloadClient().clearDownloads());
   }
 
   // Whether the active client can ever produce a timeline — it needs a real
@@ -3031,11 +3118,14 @@ export class TTSController extends EventTarget {
     // language it has no voice for, the default engine reads instead, and the
     // choice stays remembered for books it can read.
     // Custom services likewise, unless a voice of theirs reads any language.
-    const speaks = (voices: TTSVoice[]) =>
-      voices.some(
+    const speaks = (voices: TTSVoice[]) => {
+      const code = speechLangCode(lang);
+      return voices.some(
         (voice) =>
-          !voice.disabled && (voice.lang === MULTILINGUAL_LANG || isSameLang(voice.lang, lang)),
+          !voice.disabled &&
+          (voice.lang === MULTILINGUAL_LANG || (!!code && speechLangCode(voice.lang) === code)),
       );
+    };
     if (
       (this.ttsClient === this.ttsReadestClient && !speaks(this.ttsReadestVoices)) ||
       (this.ttsClient === this.ttsCustomClient && !speaks(this.ttsCustomVoices))
@@ -3308,7 +3398,7 @@ export class TTSController extends EventTarget {
           this.#sectionTimeline.refresh();
           this.#currentSentenceIndex = this.#sectionTimeline.indexOfRange(range);
           const ordinal = this.#manifestOrdinals[this.#currentSentenceIndex] ?? -1;
-          if (ordinal >= 0) {
+          if (ordinal >= 0 && this.#isListedText(ordinal, range)) {
             located = { sectionIndex: this.#ttsSectionIndex, ordinal };
           }
         }
@@ -3576,6 +3666,8 @@ export class TTSController extends EventTarget {
   }
 
   async shutdown() {
+    // An attach still preparing has nothing left to attach.
+    this.#attachEpoch++;
     stopAudioKeepAlive();
     await this.stop();
     // A controller replaced by a newer session leaves that session's text
