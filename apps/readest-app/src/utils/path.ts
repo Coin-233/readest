@@ -68,11 +68,22 @@ export const getDirPath = (filePath: string) => {
  * relative to the *parent* of `basePath`, so the imported folder itself
  * becomes the top-level group ("Books") and every subfolder nests under it
  * ("Books/SciFi"). Books sitting loose in `basePath` get the folder's own
- * group. Backslashes are normalized, so Windows paths derive the same names.
+ * group. When `parentGroupPath` is provided (e.g. dropping a folder while
+ * viewing an existing bookshelf group), the imported folder nests under it
+ * ("Novels/Books", "Novels/Books/SciFi"). Backslashes and trailing slashes
+ * are normalized, so Windows paths derive the same names.
  */
-export const getFolderImportGroupName = (filePath: string, basePath: string) => {
-  const rootPath = getDirPath(basePath);
-  return getDirPath(filePath).replace(rootPath, '').replace(/^\//, '');
+export const getFolderImportGroupName = (
+  filePath: string,
+  basePath: string,
+  parentGroupPath?: string,
+) => {
+  const normalizedBase = basePath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const rootPath = getDirPath(normalizedBase);
+  const relativeGroup = getDirPath(filePath).replace(rootPath, '').replace(/^\//, '');
+  const normalizedParent = parentGroupPath?.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!normalizedParent) return relativeGroup;
+  return relativeGroup ? `${normalizedParent}/${relativeGroup}` : normalizedParent;
 };
 
 export const joinPaths = async (...paths: string[]) => {

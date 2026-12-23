@@ -26,8 +26,9 @@ vi.mock('@/hooks/useTranslation', () => ({
       : text,
 }));
 
+const searchParamsMap = vi.hoisted(() => new Map<string, string>());
 vi.mock('next/navigation', () => ({
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({ get: (key: string) => searchParamsMap.get(key) ?? null }),
 }));
 
 vi.mock('@/services/environment', () => ({
@@ -36,8 +37,18 @@ vi.mock('@/services/environment', () => ({
 
 vi.mock('@tauri-apps/plugin-haptics', () => ({ impactFeedback: vi.fn() }));
 
+const settingsState = vi.hoisted(() => ({ libraryGroupBy: 'none' }));
 vi.mock('@/store/settingsStore', () => ({
-  useSettingsStore: () => ({ settings: { libraryGroupBy: 'none' } }),
+  useSettingsStore: () => ({ settings: settingsState }),
+}));
+
+const libraryGroups = vi.hoisted(() => new Map<string, string>());
+vi.mock('@/store/libraryStore', () => ({
+  useLibraryStore: {
+    getState: () => ({
+      getGroupName: (id: string) => libraryGroups.get(id),
+    }),
+  },
 }));
 
 const isDirectory = vi.hoisted(() =>
@@ -91,6 +102,9 @@ describe('useDragDropImport skipped-file toast', () => {
     isTauriAppPlatform.mockReturnValue(true);
     isDirectory.mockReset();
     isDirectory.mockImplementation(async () => false);
+    searchParamsMap.clear();
+    settingsState.libraryGroupBy = 'none';
+    libraryGroups.clear();
   });
 
   afterEach(() => {
@@ -236,5 +250,90 @@ describe('useDragDropImport skipped-file toast', () => {
     };
     expect(importPayload.files).toEqual([{ file: expect.any(File), path: undefined }]);
     expect(importPayload.skipped).toEqual(['b.exe']);
+  });
+
+  it('passes the current groupId when dropping a folder in Tauri', async () => {
+    settingsState.libraryGroupBy = 'group';
+    searchParamsMap.set('group', 'grp-novels');
+    isDirectory.mockImplementation(async (path: string) => path === 'C:\\SeriesA');
+    const spy = vi.spyOn(eventDispatcher, 'dispatch');
+    renderHook(() => useDragDropImport());
+
+    await dropTauriPaths(['C:\\SeriesA']);
+
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith('import-book-directory', {
+        path: 'C:\\SeriesA',
+        groupId: 'grp-novels',
+      }),
+    );
+  });
+
+  it('imports a dropped web folder preserving its directory structure under the current group path', async () => {
+    isTauriAppPlatform.mockReturnValue(false);
+    settingsState.libraryGroupBy = 'group';
+    searchParamsMap.set('group', 'grp-novels');
+    libraryGroups.set('grp-novels', 'Novels');
+
+    const makeFileEntry = (file: File) => ({
+      isFile: true,
+      isDirectory: false,
+      name: file.name,
+      file: (cb: (f: File) => void) => cb(file),
+    });
+    const makeDirEntry = (name: string, children: unknown[]) => ({
+      isFile: false,
+      isDirectory: true,
+      name,
+      createReader: () => {
+        let done = false;
+        return {
+          readEntries: (cb: (entries: unknown[]) => void) => {
+            if (done) {
+              cb([]);
+            } else {
+              done = true;
+              cb(children);
+            }
+          },
+        };
+      },
+    });
+
+    const vol1 = new File([], 'vol1.epub');
+    const vol2 = new File([], 'vol2.epub');
+    const readme = new File([], 'readme.exe');
+    const dirEntry = makeDirEntry('SeriesA', [
+      makeFileEntry(vol1),
+      makeFileEntry(readme),
+      makeDirEntry('Extra', [makeFileEntry(vol2)]),
+    ]);
+
+    const spy = vi.spyOn(eventDispatcher, 'dispatch');
+    renderHook(() => useDragDropImport());
+
+    const event = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', {
+      value: {
+        files: [],
+        items: [{ webkitGetAsEntry: () => dirEntry }],
+      },
+    });
+    await act(async () => {
+      document.querySelector('.library-page')!.dispatchEvent(event);
+    });
+
+    await waitFor(() => expect(spy).toHaveBeenCalledWith('import-book-files', expect.anything()));
+    const importPayload = spy.mock.calls.find((call) => call[0] === 'import-book-files')?.[1] as {
+      files: Array<{ file?: File; groupName?: string }>;
+      groupId?: string;
+      skipped: string[];
+    };
+    expect(importPayload.groupId).toBeUndefined();
+    expect(importPayload.files).toEqual([
+      { file: vol1, groupName: 'Novels/SeriesA' },
+      { file: vol2, groupName: 'Novels/SeriesA/Extra' },
+    ]);
+    expect(importPayload.skipped).toEqual(['readme.exe']);
   });
 });

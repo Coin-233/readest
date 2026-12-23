@@ -24,6 +24,10 @@ export interface SelectedFile {
   path?: string;
   basePath?: string;
 
+  // Explicit group path (e.g. from web folder drag-and-drop). Takes effect when
+  // importBooks is called without an overriding groupId.
+  groupName?: string;
+
   // Resolved display name (with extension). For Tauri `content://` / `file://`
   // URIs the `path` may not carry the filename/extension at all (opaque SAF
   // document ids on some Android devices), so the native content resolver is

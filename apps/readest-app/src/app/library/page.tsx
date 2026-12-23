@@ -589,29 +589,43 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appService, envConfig]);
 
-  const handleImportBookFiles = useCallback(async (event: CustomEvent) => {
+  const handleImportBookFilesRef = useRef(async (event: CustomEvent) => {
     const selectedFiles: SelectedFile[] = event.detail.files;
-    const groupId: string = event.detail.groupId || '';
+    const groupId: string | undefined = event.detail.groupId;
     if (selectedFiles.length === 0) return;
     await importBooks(selectedFiles, groupId, { skipped: event.detail.skipped });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  });
+  handleImportBookFilesRef.current = async (event: CustomEvent) => {
+    const selectedFiles: SelectedFile[] = event.detail.files;
+    const groupId: string | undefined = event.detail.groupId;
+    if (selectedFiles.length === 0) return;
+    await importBooks(selectedFiles, groupId, { skipped: event.detail.skipped });
+  };
 
-  const handleImportBookDirectory = useCallback(async (event: CustomEvent) => {
+  const handleImportBookDirectoryRef = useRef(async (event: CustomEvent) => {
     const dirPath: string | undefined = event.detail?.path;
+    const groupId: string | undefined = event.detail?.groupId;
     if (!dirPath) return;
-    await handleImportBooksFromDirectory(dirPath);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    await handleImportBooksFromDirectory(dirPath, groupId);
+  });
+  handleImportBookDirectoryRef.current = async (event: CustomEvent) => {
+    const dirPath: string | undefined = event.detail?.path;
+    const groupId: string | undefined = event.detail?.groupId;
+    if (!dirPath) return;
+    await handleImportBooksFromDirectory(dirPath, groupId);
+  };
 
   useEffect(() => {
-    eventDispatcher.on('import-book-files', handleImportBookFiles);
-    eventDispatcher.on('import-book-directory', handleImportBookDirectory);
+    const onImportBookFiles = (event: CustomEvent) => handleImportBookFilesRef.current(event);
+    const onImportBookDirectory = (event: CustomEvent) =>
+      handleImportBookDirectoryRef.current(event);
+    eventDispatcher.on('import-book-files', onImportBookFiles);
+    eventDispatcher.on('import-book-directory', onImportBookDirectory);
     return () => {
-      eventDispatcher.off('import-book-files', handleImportBookFiles);
-      eventDispatcher.off('import-book-directory', handleImportBookDirectory);
+      eventDispatcher.off('import-book-files', onImportBookFiles);
+      eventDispatcher.off('import-book-directory', onImportBookDirectory);
     };
-  }, [handleImportBookFiles, handleImportBookDirectory]);
+  }, []);
 
   useEffect(() => {
     if (!libraryBooks.some((book) => !book.deletedAt)) {
@@ -995,7 +1009,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
   const importBooks = (
     files: SelectedFile[],
     groupId?: string,
-    options: { silent?: boolean; skipped?: string[] } = {},
+    options: { silent?: boolean; skipped?: string[]; parentGroupPath?: string } = {},
   ): Promise<{ failedPaths: string[]; importedCount: number }> =>
     // Whole runs are serialized (see enqueueImportRun); the lookup index is
     // built inside the run so a queued run sees everything the previous one
@@ -1005,7 +1019,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
   const importBooksRun = async (
     files: SelectedFile[],
     groupId?: string,
-    options: { silent?: boolean; skipped?: string[] } = {},
+    options: { silent?: boolean; skipped?: string[]; parentGroupPath?: string } = {},
   ): Promise<{ failedPaths: string[]; importedCount: number }> => {
     setLoading(true);
     const { library } = useLibraryStore.getState();
@@ -1092,9 +1106,12 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
           getGroupId,
           getGroupName,
         );
-        if (resolvedGroupId === undefined && path && basePath) {
-          resolvedGroupName = getFolderImportGroupName(path, basePath);
-          resolvedGroupId = getGroupId(resolvedGroupName);
+        if (resolvedGroupId === undefined && selectedFile.groupName !== undefined) {
+          resolvedGroupName = selectedFile.groupName;
+          resolvedGroupId = resolvedGroupName ? getGroupId(resolvedGroupName) : '';
+        } else if (resolvedGroupId === undefined && path && basePath) {
+          resolvedGroupName = getFolderImportGroupName(path, basePath, options.parentGroupPath);
+          resolvedGroupId = resolvedGroupName ? getGroupId(resolvedGroupName) : '';
         }
         // Read settings from the store at call-time rather than the
         // component closure. `runFolderImport` may have just registered
@@ -1487,37 +1504,40 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
     return importedCount > 0;
   };
 
-  const handleImportBooksFromDirectory = async (dirPath?: string) => {
+  const handleImportBooksFromDirectory = async (dirPath?: string, targetGroupId?: string) => {
     if (!appService || !isTauriAppPlatform()) return;
 
     setIsSelectMode(false);
 
     // When a path is supplied (e.g. URL ingress / drag-drop replay) we
-    // honour the legacy "import everything" behaviour without opening
-    // the dialog. Manual menu invocations always go through the dialog
-    // so users can pick formats and a size threshold before scanning.
+    // import the dropped folder preserving its directory structure under the
+    // currently viewed bookshelf group path. Manual menu invocations go
+    // through the dialog so users can pick formats and filters before scanning.
     if (dirPath) {
-      await runFolderImport({
-        directory: dirPath,
-        extensions: SUPPORTED_BOOK_EXTS.slice(),
-        // The non-dialog path is invoked by URL ingress / drag-drop
-        // replay, where the user never picked any filter — keep the
-        // synthetic values minimal and non-restrictive.
-        selectedGroupIds: [],
-        minSizeKB: 0,
-        flatten: false,
-        // URL ingress / drag-drop don't go through the dialog, so no
-        // user expressed an in-place choice here — pass the folder's
-        // actual registration state. A registered root stays registered
-        // (register is a no-op) and keeps importing in place; anything
-        // else keeps the legacy "copy" behaviour (unregister is a
-        // no-op). A blanket `false` would silently unregister a
-        // registered root now that `runFolderImport` treats OFF as
-        // "stop reading this folder in place" (#5680).
-        readInPlace: isRegisteredExternalRoot(dirPath),
-        // Non-dialog path never opts into auto-import.
-        autoImport: false,
-      });
+      await runFolderImport(
+        {
+          directory: dirPath,
+          extensions: SUPPORTED_BOOK_EXTS.slice(),
+          // The non-dialog path is invoked by URL ingress / drag-drop
+          // replay, where the user never picked any filter — keep the
+          // synthetic values minimal and non-restrictive.
+          selectedGroupIds: [],
+          minSizeKB: 0,
+          flatten: false,
+          // URL ingress / drag-drop don't go through the dialog, so no
+          // user expressed an in-place choice here — pass the folder's
+          // actual registration state. A registered root stays registered
+          // (register is a no-op) and keeps importing in place; anything
+          // else keeps the legacy "copy" behaviour (unregister is a
+          // no-op). A blanket `false` would silently unregister a
+          // registered root now that `runFolderImport` treats OFF as
+          // "stop reading this folder in place" (#5680).
+          readInPlace: isRegisteredExternalRoot(dirPath),
+          // Non-dialog path never opts into auto-import.
+          autoImport: false,
+        },
+        { parentGroupId: targetGroupId ?? getImportTargetGroupId() },
+      );
       return;
     }
 
@@ -1844,7 +1864,10 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
    *               actually reseats them. Dropping basePath in flatten
    *               mode is therefore belt-and-suspenders.
    */
-  const runFolderImport = async (result: ImportFromFolderResult) => {
+  const runFolderImport = async (
+    result: ImportFromFolderResult,
+    options?: { parentGroupId?: string },
+  ) => {
     if (!appService || !result.directory) return;
     // Last-chance sanity check. The dialog's own pickImportDirectory
     // already validates fresh picks, but `result.directory` can also
@@ -1951,10 +1974,16 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
     // When flattening, route the books into whichever group the user
     // is currently viewing (empty string == library root). When
     // preserving structure we leave groupId undefined so importBooks
-    // derives nested groupNames from each file's basePath.
-    const targetGroupId = result.flatten ? searchParams?.get('group') || '' : undefined;
+    // derives nested groupNames from each file's basePath — nested under
+    // the current group path when supplied (e.g. folder drag-and-drop).
+    const parentGroupId = options?.parentGroupId;
+    const targetGroupId = result.flatten
+      ? (parentGroupId ?? searchParams?.get('group') ?? '')
+      : undefined;
+    const parentGroupPath =
+      !result.flatten && parentGroupId ? getGroupName(parentGroupId) : undefined;
     // Awaited, so a drop waiting on its folders waits for the books too.
-    await importBooks(toImportFiles, targetGroupId);
+    await importBooks(toImportFiles, targetGroupId, { parentGroupPath });
   };
 
   const handleSetSelectMode = (selectMode: boolean) => {

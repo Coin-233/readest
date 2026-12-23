@@ -63,4 +63,20 @@ describe('auto-import: grouping of newly-found books', () => {
 
     expect(groupNames(files)).toEqual(['Books/SciFi', 'Books']);
   });
+
+  it('nests dropped folders under the current parent group path and tolerates trailing slashes', () => {
+    expect(
+      getFolderImportGroupName('C:\\Users\\me\\Books\\loose.epub', 'C:\\Users\\me\\Books\\'),
+    ).toBe('Books');
+    expect(
+      getFolderImportGroupName(
+        'C:\\Users\\me\\Books\\SciFi\\dune.epub',
+        'C:\\Users\\me\\Books\\',
+        'Novels',
+      ),
+    ).toBe('Novels/Books/SciFi');
+    expect(
+      getFolderImportGroupName('/lib/SeriesA/vol1.epub', '/lib/SeriesA', 'Reading/Fantasy'),
+    ).toBe('Reading/Fantasy/SeriesA');
+  });
 });
