@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { useState } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import LibraryHeader from '@/app/library/components/LibraryHeader';
@@ -9,8 +9,20 @@ import {
   loadLibrarySearchHistory,
 } from '@/app/library/utils/searchHistory';
 import type { LibrarySearchTarget } from '@/types/book';
+import { eventDispatcher } from '@/utils/event';
 
-vi.mock('@/context/EnvContext', () => ({ useEnv: () => ({ appService: null }) }));
+const envStub: { appService: { isAndroidApp?: boolean } | null } = { appService: null };
+vi.mock('@/context/EnvContext', () => ({ useEnv: () => envStub }));
+const acquireBackKeyInterception = vi.fn();
+const releaseBackKeyInterception = vi.fn();
+vi.mock('@/store/deviceStore', () => ({
+  useDeviceControlStore: (
+    select: (s: {
+      acquireBackKeyInterception: () => void;
+      releaseBackKeyInterception: () => void;
+    }) => unknown,
+  ) => select({ acquireBackKeyInterception, releaseBackKeyInterception }),
+}));
 vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => (key: string, values?: Record<string, string>) =>
     Object.entries(values ?? {}).reduce(
@@ -68,6 +80,9 @@ const Header = ({ target = 'books' }: { target?: LibrarySearchTarget }) => {
 beforeEach(() => {
   localStorage.clear();
   apply.mockReset();
+  envStub.appService = null;
+  acquireBackKeyInterception.mockReset();
+  releaseBackKeyInterception.mockReset();
 });
 afterEach(cleanup);
 
@@ -179,5 +194,70 @@ describe('library search history dropdown', () => {
     expect(screen.getByRole('region', { name: 'Search history' }).textContent).not.toContain(
       'Search by field',
     );
+  });
+
+  it('consumes system Back to blur search focus and close history before bookshelf back navigation', () => {
+    envStub.appService = { isAndroidApp: true };
+    addLibrarySearchHistory('Dune', 'books');
+
+    // Simulate an enclosing group/folder Back listener registered before focusing search.
+    const parentBack = vi.fn(() => true);
+    eventDispatcher.onSync('native-key-down', parentBack);
+
+    try {
+      render(<Header />);
+      const input = screen.getByRole('textbox');
+      act(() => {
+        input.focus();
+      });
+      expect(document.activeElement).toBe(input);
+      expect(screen.getByRole('region', { name: 'Search history' })).toBeTruthy();
+      expect(acquireBackKeyInterception).toHaveBeenCalledTimes(1);
+
+      let consumed = false;
+      act(() => {
+        consumed = eventDispatcher.dispatchSync('native-key-down', { keyName: 'Back' });
+      });
+
+      expect(consumed).toBe(true);
+      expect(parentBack).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(input);
+      expect(screen.queryByRole('region', { name: 'Search history' })).toBeNull();
+      expect(releaseBackKeyInterception).toHaveBeenCalledTimes(1);
+
+      // A second Back press should now fall through to the bookshelf back handler.
+      act(() => {
+        consumed = eventDispatcher.dispatchSync('native-key-down', { keyName: 'Back' });
+      });
+      expect(consumed).toBe(true);
+      expect(parentBack).toHaveBeenCalledTimes(1);
+    } finally {
+      eventDispatcher.offSync('native-key-down', parentBack);
+    }
+  });
+
+  it('also blurs focused search input on Back even when history is empty', () => {
+    envStub.appService = { isAndroidApp: true };
+    const parentBack = vi.fn(() => true);
+    eventDispatcher.onSync('native-key-down', parentBack);
+
+    try {
+      render(<Header />);
+      const input = screen.getByRole('textbox');
+      act(() => {
+        input.focus();
+      });
+      expect(document.activeElement).toBe(input);
+      expect(screen.queryByRole('region', { name: 'Search history' })).toBeNull();
+
+      act(() => {
+        eventDispatcher.dispatchSync('native-key-down', { keyName: 'Back' });
+      });
+
+      expect(parentBack).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(input);
+    } finally {
+      eventDispatcher.offSync('native-key-down', parentBack);
+    }
   });
 });

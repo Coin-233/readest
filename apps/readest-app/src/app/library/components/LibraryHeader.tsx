@@ -11,6 +11,7 @@ import { IoMdCloseCircle } from 'react-icons/io';
 
 import { useEnv } from '@/context/EnvContext';
 import { useThemeStore } from '@/store/themeStore';
+import { useDeviceControlStore } from '@/store/deviceStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import type { LibrarySearchConfig, LibrarySearchTarget } from '@/types/book';
 import { useLibraryStore } from '@/store/libraryStore';
@@ -18,6 +19,7 @@ import { useTrafficLight } from '@/hooks/useTrafficLight';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import useShortcuts from '@/hooks/useShortcuts';
 import WindowButtons from '@/components/WindowButtons';
+import { eventDispatcher } from '@/utils/event';
 import { getDirFromUILanguage } from '@/utils/rtl';
 import Dropdown from '@/components/Dropdown';
 import BoxedList from '@/components/settings/primitives/BoxedList';
@@ -81,6 +83,8 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
   const _ = useTranslation();
   const { appService } = useEnv();
   const { systemUIVisible, statusBarHeight } = useThemeStore();
+  const acquireBackKeyInterception = useDeviceControlStore((s) => s.acquireBackKeyInterception);
+  const releaseBackKeyInterception = useDeviceControlStore((s) => s.releaseBackKeyInterception);
   const currentBookshelf = useLibraryStore((s) => s.currentBookshelf);
 
   const headerRef = useRef<HTMLDivElement>(null);
@@ -100,12 +104,14 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const historyId = useId();
+  const [isSearchFocused, setIsSearchFocused] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const matchingHistory = searchHistory.filter((term) =>
     term.toLocaleLowerCase().includes(searchQuery.trim().toLocaleLowerCase()),
   );
   const showHistory = historyOpen && matchingHistory.length > 0;
+  const isSearchActive = isSearchFocused || historyOpen;
 
   const openHistory = () => {
     setSearchHistory(loadLibrarySearchHistory(searchTarget));
@@ -126,6 +132,38 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
     document.addEventListener('pointerdown', dismiss);
     return () => document.removeEventListener('pointerdown', dismiss);
   }, [historyOpen]);
+
+  // System Back (Android Back key / controller B) dismisses search focus and
+  // history before any enclosing group/folder Back handler can navigate away.
+  useEffect(() => {
+    if (!isSearchActive) return;
+
+    const handleBack = (event: CustomEvent) => {
+      if (event.detail?.keyName !== 'Back') return false;
+      setHistoryOpen(false);
+      setIsSearchFocused(false);
+      searchInputRef.current?.blur();
+      if (
+        document.activeElement instanceof HTMLElement &&
+        searchRef.current?.contains(document.activeElement)
+      ) {
+        document.activeElement.blur();
+      }
+      return true;
+    };
+
+    if (appService?.isAndroidApp) acquireBackKeyInterception();
+    eventDispatcher.onSync('native-key-down', handleBack);
+    return () => {
+      if (appService?.isAndroidApp) releaseBackKeyInterception();
+      eventDispatcher.offSync('native-key-down', handleBack);
+    };
+  }, [
+    isSearchActive,
+    appService?.isAndroidApp,
+    acquireBackKeyInterception,
+    releaseBackKeyInterception,
+  ]);
 
   const applySearch = (query: string) => {
     if (searchTarget === 'books') addLibrarySearchHistory(query, searchTarget);
@@ -173,7 +211,14 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
           ref={searchRef}
           className='exclude-title-bar-mousedown relative flex w-full items-center ps-4'
           onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget)) setHistoryOpen(false);
+            const next = event.relatedTarget;
+            const staysInSearch =
+              next instanceof Node &&
+              (next === searchInputRef.current || Boolean(historyRef.current?.contains(next)));
+            if (!staysInSearch) {
+              setIsSearchFocused(false);
+            }
+            if (!event.currentTarget.contains(next)) setHistoryOpen(false);
           }}
           onKeyDown={(event) => {
             if (event.key === 'Escape' && historyOpen) {
@@ -215,7 +260,10 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
               autoComplete='off'
               aria-label={searchTarget === 'text' ? _('Full Text Search') : _('Search Books')}
               aria-controls={showHistory ? historyId : undefined}
-              onFocus={openHistory}
+              onFocus={() => {
+                setIsSearchFocused(true);
+                openHistory();
+              }}
               onClick={openHistory}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing) return;
@@ -359,6 +407,7 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
               // Keep focus in the field: WebKit doesn't focus a pressed button,
               // so the field's blur would close the history before the click (#8494).
               onMouseDown={(event) => event.preventDefault()}
+              onFocus={() => setIsSearchFocused(true)}
             >
               <BoxedList cardClassName='rounded-lg' innerClassName='ps-0!'>
                 <div className='flex min-h-11 items-center justify-between gap-2 px-3'>
