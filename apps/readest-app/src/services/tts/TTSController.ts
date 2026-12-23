@@ -2578,7 +2578,11 @@ export class TTSController extends EventTarget {
           if (!plainText || marks.length === 0) {
             resolve();
             return await this.forward(false, true);
-          } else {
+          } else if (!(isAutoAdvance && this.ttsClient.getCapabilities().scheduledGaps)) {
+            // When the client schedules inter-paragraph silence on its own audio
+            // clock (WebAudioPlayer), let its audible `chunk-start` event move
+            // the highlight so the previous paragraph stays highlighted through
+            // the pause instead of jumping early.
             this.dispatchSpeakMark(marks[0], true);
           }
           await this.preloadSSML(ssml, signal);

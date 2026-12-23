@@ -57,6 +57,7 @@ export interface TTSAudioGainNode {
 
 export interface TTSAudioContext {
   readonly currentTime: number;
+  readonly baseLatency?: number;
   readonly outputLatency?: number;
   readonly state: string; // 'running' | 'suspended' | 'interrupted' | 'closed'
   readonly destination: unknown;
@@ -102,6 +103,8 @@ interface ScheduledChunk {
   duration: number;
   timing: ChunkTiming;
   ended: boolean;
+  // Whether `chunk-start` has been emitted for this chunk.
+  startedEmitted: boolean;
 }
 
 interface PlayerSession {
@@ -109,14 +112,28 @@ interface PlayerSession {
   onEvent: (event: WebAudioPlayerEvent) => void;
   chunks: ScheduledChunk[];
   nextStartTime: number;
+  // End time of the previous paragraph's last sample when this session was
+  // handed over continuously, or null on a fresh start.
+  carryOverEndTime: number | null;
   // Audio-clock time of the user's pause, or null while playing.
   pausedAt: number | null;
   // Audio-clock time of the latest sound reported as heard.
   heardAt: number;
   ended: boolean;
+  endedScheduled: boolean;
   endedEmitted: boolean;
   waiters: Array<(ready: boolean) => void>;
+  // Timers aligning visual transitions (`chunk-start` / `session-end`) to when
+  // the speakers finish the previous audio and reach the next chunk.
+  pendingTimers: Set<ReturnType<typeof setTimeout>>;
 }
+
+// Total audio pipeline latency between the render clock (`ctx.currentTime`) and
+// the physical speakers. Both `chunk-start` / `session-end` and word-boundary
+// tracking use this offset so highlights never jump ahead of the last few
+// characters still in the output buffer.
+const outputDelaySec = (ctx: TTSAudioContext): number =>
+  Math.max(0, (ctx.outputLatency ?? 0) + (ctx.baseLatency ?? 0));
 
 // Small offset so start() never lands in the past between the read of
 // currentTime and the schedule call.
@@ -334,11 +351,14 @@ export class WebAudioPlayer implements TTSAudioPlayer {
       onEvent,
       chunks: [],
       nextStartTime: carryOver > 0 ? carryOver + Math.max(0, opts?.startAfterPreviousSec ?? 0) : 0,
+      carryOverEndTime: carryOver > 0 ? carryOver : null,
       pausedAt: null,
       heardAt: 0,
       ended: false,
+      endedScheduled: false,
       endedEmitted: false,
       waiters: [],
+      pendingTimers: new Set(),
     };
     // A new session is meant to be heard: a pause left from the previous one
     // must not keep the context suspended.
@@ -361,6 +381,7 @@ export class WebAudioPlayer implements TTSAudioPlayer {
       duration: buffer.duration,
       timing,
       ended: false,
+      startedEmitted: false,
     };
     session.chunks.push(chunk);
     session.nextStartTime = start + buffer.duration + Math.max(0, timing.gapSec);
@@ -372,7 +393,10 @@ export class WebAudioPlayer implements TTSAudioPlayer {
     // was still being fetched: no onended is left to announce it.
     const previous = session.chunks[chunk.index - 1];
     if (!previous || previous.ended) {
-      session.onEvent({ type: 'chunk-start', chunkIndex: chunk.index });
+      const previousEnd = previous
+        ? previous.startTime + previous.duration
+        : session.carryOverEndTime;
+      this.#scheduleChunkStart(session, chunk, previousEnd);
     }
   }
 
@@ -390,6 +414,7 @@ export class WebAudioPlayer implements TTSAudioPlayer {
     const session = this.#session;
     if (!session) return;
     this.#session = null;
+    this.#clearPendingTimers(session);
     // A session cut short (stop, seek, skip to another sentence) has no end to
     // hand over: its scheduled tail never sounds, so the next session must
     // start from the live clock. The handover between two paragraphs aborts
@@ -421,6 +446,8 @@ export class WebAudioPlayer implements TTSAudioPlayer {
     if (ctx?.state !== 'running') return;
     if (session) {
       const pausedAt = (session.pausedAt ??= ctx.currentTime);
+      this.#clearPendingTimers(session);
+      session.endedScheduled = false;
       this.#fadeOut(ctx, session);
       await new Promise((resolve) => setTimeout(resolve, SUSPEND_DELAY_MS));
       // Played, paused again, stopped or skipped meanwhile.
@@ -457,7 +484,7 @@ export class WebAudioPlayer implements TTSAudioPlayer {
     // What the speakers play now: the clock runs ahead of them by the output
     // latency, which would light each word before it is heard.
     // Never back: outputLatency reads too low for a moment on Play.
-    const heardNow = (session.pausedAt ?? ctx.currentTime) - (ctx.outputLatency ?? 0);
+    const heardNow = (session.pausedAt ?? ctx.currentTime) - outputDelaySec(ctx);
     const t = Math.max(session.heardAt, heardNow);
     session.heardAt = t;
     let active = first;
@@ -534,6 +561,96 @@ export class WebAudioPlayer implements TTSAudioPlayer {
       chunk.startTime += pausedFor;
       this.#startChunk(ctx, session, chunk, played);
     }
+    // Re-arm any pending visual transition that was cancelled when pausing
+    // inside an inter-sentence gap or trailing output-latency tail.
+    for (const chunk of session.chunks) {
+      if (chunk.startedEmitted) continue;
+      const previous = session.chunks[chunk.index - 1];
+      if (!previous || previous.ended) {
+        const previousEnd = previous
+          ? previous.startTime + previous.duration
+          : session.carryOverEndTime;
+        this.#scheduleChunkStart(session, chunk, previousEnd);
+      }
+    }
+    this.#maybeEmitSessionEnd(session);
+  }
+
+  #clearPendingTimers(session: PlayerSession): void {
+    for (const timer of session.pendingTimers) clearTimeout(timer);
+    session.pendingTimers.clear();
+  }
+
+  #emitChunkStart(session: PlayerSession, chunk: ScheduledChunk): void {
+    if (this.#session !== session || chunk.startedEmitted) return;
+    chunk.startedEmitted = true;
+    session.onEvent({ type: 'chunk-start', chunkIndex: chunk.index });
+  }
+
+  // Run `callback` once the speakers have reached `targetAudioTime`
+  // (`ctx.currentTime >= targetAudioTime + outputDelaySec(ctx)`). When the page
+  // is hidden (screen off) timers are heavily throttled and nobody sees
+  // highlights, so fire synchronously to keep background playback uninterrupted.
+  #scheduleAtHeardTime(
+    session: PlayerSession,
+    targetAudioTime: number,
+    callback: () => void,
+  ): void {
+    const ctx = this.#ctx;
+    const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (!ctx || isHidden) {
+      if (session.pausedAt === null) callback();
+      return;
+    }
+    if (session.pausedAt !== null) return;
+    const scheduledAt = ctx.currentTime;
+    const waitSec = targetAudioTime + outputDelaySec(ctx) - scheduledAt;
+    if (!(waitSec > 0.001)) {
+      callback();
+      return;
+    }
+    const timer = setTimeout(
+      () => {
+        session.pendingTimers.delete(timer);
+        if (this.#session !== session || session.pausedAt !== null) return;
+        const now = ctx.currentTime;
+        const remainingSec = targetAudioTime + outputDelaySec(ctx) - now;
+        // If the real audio clock ran slightly slower than wall-clock setTimeout,
+        // wait out the remaining milliseconds; guard `now > scheduledAt` so a
+        // paused or manual test clock never loops.
+        if (now > scheduledAt && remainingSec > 0.005) {
+          this.#scheduleAtHeardTime(session, targetAudioTime, callback);
+          return;
+        }
+        callback();
+      },
+      Math.max(1, Math.round(waitSec * 1000)),
+    );
+    session.pendingTimers.add(timer);
+  }
+
+  #scheduleChunkStart(
+    session: PlayerSession,
+    chunk: ScheduledChunk,
+    previousEnd: number | null,
+  ): void {
+    if (chunk.startedEmitted) return;
+    const ctx = this.#ctx;
+    if (!ctx || session.pausedAt !== null) {
+      if (session.pausedAt === null) this.#emitChunkStart(session, chunk);
+      return;
+    }
+    const latency = outputDelaySec(ctx);
+    const prevStillHeard = previousEnd !== null && ctx.currentTime < previousEnd + latency - 0.001;
+    const hasScheduledGap = chunk.startTime > ctx.currentTime + SCHEDULE_SAFETY_SEC + 0.001;
+    // When nothing prior is still audible and this chunk starts immediately
+    // (fresh Play, or a late-arriving chunk after a completed predecessor),
+    // announce it synchronously.
+    if (!prevStillHeard && !hasScheduledGap) {
+      this.#emitChunkStart(session, chunk);
+      return;
+    }
+    this.#scheduleAtHeardTime(session, chunk.startTime, () => this.#emitChunkStart(session, chunk));
   }
 
   #isReadyForMore(session: PlayerSession): boolean {
@@ -552,27 +669,54 @@ export class WebAudioPlayer implements TTSAudioPlayer {
 
   #handleChunkEnded(session: PlayerSession, chunk: ScheduledChunk): void {
     if (this.#session !== session) return;
+    const ctx = this.#ctx;
+    // If the audio clock already passed this chunk's audible start (e.g. a
+    // fast clock jump in tests or a throttled tick), announce it before moving
+    // on so no chunk is ever skipped.
+    if (
+      !chunk.startedEmitted &&
+      (!ctx || ctx.currentTime >= chunk.startTime + outputDelaySec(ctx) - 0.001)
+    ) {
+      this.#emitChunkStart(session, chunk);
+    }
     chunk.ended = true;
     const waiters = session.waiters;
     session.waiters = [];
     for (const waiter of waiters) waiter(true);
     const next = session.chunks[chunk.index + 1];
     if (next) {
-      session.onEvent({ type: 'chunk-start', chunkIndex: next.index });
+      this.#scheduleChunkStart(session, next, chunk.startTime + chunk.duration);
     }
     this.#maybeEmitSessionEnd(session);
   }
 
   #maybeEmitSessionEnd(session: PlayerSession): void {
-    if (!session.ended || session.endedEmitted) return;
+    if (!session.ended || session.endedEmitted || session.endedScheduled) return;
     if (session.chunks.some((c) => !c.ended)) return;
-    session.endedEmitted = true;
-    // Hand the audio clock to the next session. The last chunk's own trailing
-    // gap is dropped: it was never sounded (nothing follows it in this
-    // session), and the next session brings its own inter-paragraph pause.
     const last = session.chunks[session.chunks.length - 1];
-    this.#carryOverEndTime = last ? last.startTime + last.duration : 0;
-    session.onEvent({ type: 'session-end' });
+    const lastEnd = last ? last.startTime + last.duration : 0;
+    const emitEnd = () => {
+      if (this.#session !== session || session.endedEmitted) return;
+      for (const chunk of session.chunks) {
+        if (!chunk.startedEmitted) this.#emitChunkStart(session, chunk);
+      }
+      session.endedEmitted = true;
+      // Hand the audio clock to the next session. The last chunk's own trailing
+      // gap is dropped: it was never sounded (nothing follows it in this
+      // session), and the next session brings its own inter-paragraph pause.
+      this.#carryOverEndTime = lastEnd;
+      session.onEvent({ type: 'session-end' });
+    };
+    if (!last) {
+      emitEnd();
+      return;
+    }
+    session.endedScheduled = true;
+    // Wait until the last samples have actually cleared the output latency
+    // buffer before ending the session, so word tracking finishes highlighting
+    // the final characters and the controller doesn't jump to the next
+    // paragraph while this one is still speaking.
+    this.#scheduleAtHeardTime(session, lastEnd, emitEnd);
   }
 
   #handleStateChange(): void {

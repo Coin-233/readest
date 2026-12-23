@@ -145,12 +145,13 @@ describe('EdgeTTSClient Web Audio playback', () => {
     expect(controller.dispatchSpeakMark).toHaveBeenCalledTimes(1);
     expect(events.filter((e) => e.code === 'boundary')).toHaveLength(1);
 
-    await ctx().advanceTo(1.1); // chunk 0 ends (starts at 0.03, 1s long)
+    await ctx().advanceTo(1.1); // chunk 0 ended at 1.03; still inside the 0.15s gap before chunk 1 (1.18)
     await flush();
-    expect(controller.dispatchSpeakMark).toHaveBeenCalledTimes(2);
+    expect(controller.dispatchSpeakMark).toHaveBeenCalledTimes(1);
 
-    await ctx().advanceTo(3); // chunk 1 ends
+    await ctx().advanceTo(3); // chunk 1 plays (1.18..2.18) and ends
     await done;
+    expect(controller.dispatchSpeakMark).toHaveBeenCalledTimes(2);
     expect(events.map((e) => e.code)).toEqual(['boundary', 'boundary', 'end']);
     expect(events[0]!.mark).toBe('0');
     expect(events[1]!.mark).toBe('1');

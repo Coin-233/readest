@@ -41,19 +41,114 @@ describe('WebAudioPlayer scheduling', () => {
     expect(ctx.sources[1]!.startedAt).toBeCloseTo(SAFETY + 2 + 0.5, 5);
   });
 
-  test('chunk-start fires at schedule for index 0 and on prior onended after', async () => {
+  test('chunk-start fires at schedule for index 0 and waits for the gap + outputLatency before index 1', async () => {
+    vi.useFakeTimers();
+    try {
+      const { ctx, player, events, onEvent } = setup();
+      await player.ensureContext();
+      ctx.outputLatency = 0.1;
+      const gen = player.startSession(onEvent);
+      player.scheduleChunk(gen, makeBuffer(2), { trimStartSec: 0, mediaScale: 1, gapSec: 0.2 });
+      expect(events).toEqual([{ type: 'chunk-start', chunkIndex: 0 }]);
+      player.scheduleChunk(gen, makeBuffer(1), { trimStartSec: 0, mediaScale: 1, gapSec: 0.2 });
+      expect(events).toHaveLength(1);
+
+      // Chunk 0 finished mixing at SAFETY + 2, but speakers are still playing
+      // the last 0.1s of chunk 0 and chunk 1 won't be heard until SAFETY + 2.3.
+      await ctx.advanceTo(SAFETY + 2);
+      expect(events).toEqual([{ type: 'chunk-start', chunkIndex: 0 }]);
+
+      // Still inside the trailing outputLatency / inter-sentence gap: no jump.
+      ctx.currentTime = SAFETY + 2.25;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(events).toEqual([{ type: 'chunk-start', chunkIndex: 0 }]);
+
+      // Once speakers reach chunk 1's start (SAFETY + 2.2 + 0.1), chunk-start fires.
+      ctx.currentTime = SAFETY + 2.3;
+      await vi.advanceTimersByTimeAsync(50);
+      expect(events).toEqual([
+        { type: 'chunk-start', chunkIndex: 0 },
+        { type: 'chunk-start', chunkIndex: 1 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('session-end waits for outputLatency so the final characters finish playing before paragraph advance', async () => {
+    vi.useFakeTimers();
+    try {
+      const { ctx, player, events, onEvent } = setup();
+      await player.ensureContext();
+      ctx.outputLatency = 0.15;
+      const gen = player.startSession(onEvent);
+      player.scheduleChunk(gen, makeBuffer(1), { trimStartSec: 0, mediaScale: 1, gapSec: 0.2 });
+      player.endSession(gen);
+
+      // Mixing finishes at SAFETY + 1, but the speakers still have 150ms left.
+      await ctx.advanceTo(SAFETY + 1);
+      expect(events.filter((e) => e.type === 'session-end')).toHaveLength(0);
+
+      // Halfway through outputLatency: still playing the last characters.
+      ctx.currentTime = SAFETY + 1.1;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(events.filter((e) => e.type === 'session-end')).toHaveLength(0);
+      expect(player.getPlaybackPosition(gen)?.mediaTimeSec).toBeCloseTo(0.95, 5);
+
+      // Output buffer has cleared: session-end fires and hands over exact end time.
+      ctx.currentTime = SAFETY + 1.15;
+      await vi.advanceTimersByTimeAsync(50);
+      expect(events.filter((e) => e.type === 'session-end')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('paragraph handover delays next paragraph chunk-start until its audio is heard', async () => {
+    vi.useFakeTimers();
+    try {
+      const { ctx, player, events, onEvent } = setup();
+      await player.ensureContext();
+      ctx.outputLatency = 0.1;
+      const gen1 = player.startSession(onEvent);
+      player.scheduleChunk(gen1, makeBuffer(2), { trimStartSec: 0, mediaScale: 1, gapSec: 0.15 });
+      player.endSession(gen1);
+      await ctx.advanceTo(SAFETY + 2);
+      ctx.currentTime = SAFETY + 2.1;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(events.at(-1)).toEqual({ type: 'session-end' });
+      player.abortSession();
+
+      // Next paragraph schedules 0.3s after gen1 ended (at SAFETY + 2.3), heard at SAFETY + 2.4.
+      const nextEvents: WebAudioPlayerEvent[] = [];
+      const gen2 = player.startSession((e) => nextEvents.push(e), { startAfterPreviousSec: 0.3 });
+      player.scheduleChunk(gen2, makeBuffer(1), { trimStartSec: 0, mediaScale: 1, gapSec: 0.15 });
+      expect(nextEvents).toEqual([]);
+
+      ctx.currentTime = SAFETY + 2.4;
+      await vi.advanceTimersByTimeAsync(300);
+      expect(nextEvents).toEqual([{ type: 'chunk-start', chunkIndex: 0 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('hidden page emits chunk-start and session-end without waiting on throttled timers', async () => {
+    setVisibility('hidden');
     const { ctx, player, events, onEvent } = setup();
     await player.ensureContext();
+    ctx.outputLatency = 0.2;
     const gen = player.startSession(onEvent);
-    player.scheduleChunk(gen, makeBuffer(2), { trimStartSec: 0, mediaScale: 1, gapSec: 0.2 });
-    expect(events).toEqual([{ type: 'chunk-start', chunkIndex: 0 }]);
     player.scheduleChunk(gen, makeBuffer(1), { trimStartSec: 0, mediaScale: 1, gapSec: 0.2 });
-    expect(events).toHaveLength(1);
-    await ctx.advanceTo(SAFETY + 2);
+    player.scheduleChunk(gen, makeBuffer(1), { trimStartSec: 0, mediaScale: 1, gapSec: 0.2 });
+    player.endSession(gen);
+    await ctx.advanceTo(SAFETY + 1);
     expect(events).toEqual([
       { type: 'chunk-start', chunkIndex: 0 },
       { type: 'chunk-start', chunkIndex: 1 },
     ]);
+    await ctx.advanceTo(SAFETY + 2.2);
+    expect(events.at(-1)).toEqual({ type: 'session-end' });
   });
 
   test('a chunk scheduled after its predecessor ended fires its chunk-start then', async () => {
@@ -473,6 +568,9 @@ describe('WebAudioPlayer fades', () => {
     expect(second!.offset).toBe(0);
     expect(ctx.gains[3]!.changes).toEqual([]);
     await ctx.advanceTo(first!.endTime);
+    expect(events.at(-1)).toEqual({ type: 'chunk-start', chunkIndex: 0 });
+    ctx.currentTime = second!.startedAt!;
+    await vi.advanceTimersByTimeAsync(500);
     expect(events.at(-1)).toEqual({ type: 'chunk-start', chunkIndex: 1 });
   });
 
