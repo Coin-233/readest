@@ -147,7 +147,7 @@ export const resolveNightlyUpdate = async (
 export const checkForAppUpdates = async (
   _: TranslationFunc,
   isAutoCheck = true,
-  updateChannel: 'stable' | 'nightly' = 'stable',
+  updateChannel: 'stable' | 'nightly' = 'nightly',
 ): Promise<boolean> => {
   const lastCheck = localStorage.getItem(LAST_CHECK_KEY);
   const now = Date.now();
