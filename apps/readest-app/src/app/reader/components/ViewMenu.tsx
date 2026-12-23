@@ -12,7 +12,7 @@ import { IoMdExpand } from 'react-icons/io';
 import { IoShareOutline } from 'react-icons/io5';
 import { setReadingStatsDialogVisible } from '@/components/stats/ReadingStatsDialog';
 import { setVocabularyDialogVisible } from '@/components/vocabulary/VocabularyDialog';
-import { TbArrowAutofitWidth } from 'react-icons/tb';
+import { TbArrowAutofitHeight, TbArrowAutofitWidth } from 'react-icons/tb';
 import { TbColumns1, TbColumns2 } from 'react-icons/tb';
 import { TbCarouselVertical, TbCarouselHorizontal } from 'react-icons/tb';
 
@@ -109,7 +109,16 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
     setContrast((prev) => Math.min(prev + CONTRAST_STEP, MAX_CONTRAST));
   const decreaseContrast = () =>
     setContrast((prev) => Math.max(prev - CONTRAST_STEP, MIN_CONTRAST));
-  const resetContrast = () => setContrast(100);
+  // Tapping the contrast compares the page with its original: 100% and back (#9248).
+  const { lastContrast } = viewSettings;
+  const toggleContrast = () => {
+    if (contrast === 100) {
+      setContrast(lastContrast ?? 100);
+    } else {
+      viewSettings.lastContrast = contrast;
+      setContrast(100);
+    }
+  };
   const toggleScrolledMode = () => setScrolledMode(!isScrolledMode);
   const toggleWebtoonMode = () => setWebtoonMode(!webtoonMode);
   const toggleLockHorizontalPan = () => setLockHorizontalPan(!lockHorizontalPan);
@@ -396,11 +405,15 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
               <MdRemove />
             </button>
             <button
-              title={_('Reset Contrast')}
+              title={
+                contrast === 100 && lastContrast
+                  ? `${_('Contrast', { context: 'control' })} ${lastContrast}%`
+                  : _('Reset Contrast')
+              }
               className={clsx(
                 'hover:bg-base-300 text-base-content flex h-8 min-h-8 w-[50%] items-center justify-center gap-1 rounded-md p-1 text-center',
               )}
-              onClick={resetContrast}
+              onClick={toggleContrast}
             >
               <MdContrast size={16} />
               {Math.round(contrast)}%
@@ -495,6 +508,18 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
               >
                 <TbArrowAutofitWidth />
               </button>
+              {!isScrolledMode && (
+                <button
+                  title={_('Fit Height')}
+                  onClick={setZoomMode.bind(null, 'fit-height')}
+                  className={clsx(
+                    'hover:bg-base-300 text-base-content rounded-full p-2',
+                    zoomMode === 'fit-height' && 'bg-base-300/75',
+                  )}
+                >
+                  <TbArrowAutofitHeight />
+                </button>
+              )}
             </div>
 
             <MenuItem
@@ -551,6 +576,17 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
 
       {bookData.isFixedLayout ? (
         <>
+          {bookData.book?.format === 'CBZ' && !isScrolledMode && (
+            <MenuItem
+              label={_('Split Wide Pages')}
+              buttonClass='min-h-11'
+              toggled={viewSettings.splitWidePages}
+              onClick={() => {
+                const split = !viewSettings.splitWidePages;
+                saveViewSettings(envConfig, bookKey, 'splitWidePages', split, true, false);
+              }}
+            />
+          )}
           <MenuItem label={_('Webtoon Mode')} toggled={webtoonMode} onClick={toggleWebtoonMode} />
           {(bookData.book?.format === 'CBZ' || bookData.book?.format === 'PDF') && (
             <MenuItem

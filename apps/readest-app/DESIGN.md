@@ -683,7 +683,8 @@ chevron drawn *beside* the select looked like a button and did nothing).
 Escape in the open picker must close only the picker. `Dialog` listens for
 Escape on its `<dialog>` element natively, which runs before any React
 `onKeyDown` on the select, so `SettingsSelect` stops the key with a native
-listener while the picker is `:open`.
+listener while the picker is `:open`. `Dialog` also leaves that Escape to any
+other `<select>` inside it, such as a full-width list of titles.
 
 > **Why so many `!` overrides?** daisyui's `.select` and `.input` apply
 > `border-width: 1px` + `border-color` (base-content/20 at rest, `var(--color-base-content)` on
@@ -729,6 +730,13 @@ The dialog/page header. Adwaita's AdwHeaderBar.
 `SettingsDialog.tsx`'s mobile header is the canonical example. The desktop header is
 slightly different — tabs sit in the same row as window controls, no center title — but
 it's the same archetype adapted for screen real estate.
+
+#### Rows above the bookshelf
+
+Every row between the search bar and the covers (a group's title row, filters,
+actions) starts at the edge the search bar and the first cover start at, and
+ends where the last cover ends: `px-4 sm:px-6`. Measure to the drawn icon, not
+to the button around it, so pull an icon button outwards by its own padding.
 
 #### Dialog (modal)
 
@@ -806,6 +814,12 @@ This bites only on mobile — desktop traps `SettingsDialog` inside the `z-99`
 `.window-border` stacking context, so the body-portaled modal already wins there.
 The ordering is locked by `src/__tests__/styles/zIndexScale.test.ts`; update both
 together.
+
+Inside the reader, a phone or upright tablet's toolbar spans the screen (`z-10`), so with
+several books open it also lies over the bottom of the others. Whatever takes that edge of a
+book (page number, drawing bar, Read Aloud player, floating controls) adds
+`in-data-under-toolbar:z-0`, or it takes the taps meant for the toolbar (#9300). `BooksGrid`
+sets the attribute on each book the toolbar covers.
 
 ---
 

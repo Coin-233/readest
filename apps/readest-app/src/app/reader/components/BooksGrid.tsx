@@ -53,6 +53,7 @@ const HandwritingOverlay = dynamic(() => import('./handwriting/HandwritingOverla
 });
 const PageNavigationButtons = dynamic(() => import('./PageNavigationButtons'), { ssr: false });
 const JumpReturn = dynamic(() => import('./JumpReturn'), { ssr: false });
+const NextBookCard = dynamic(() => import('./NextBookCard'), { ssr: false });
 const BookmarkPullDown = dynamic(() => import('./BookmarkPullDown'), { ssr: false });
 const Annotator = dynamic(() => import('./annotator/Annotator'), { ssr: false });
 const FootnotePopup = dynamic(() => import('./FootnotePopup'), { ssr: false });
@@ -201,8 +202,12 @@ const BookCellInner: React.FC<BookCellProps> = ({
   const isSideBarPinned = useSidebarStore((s) => s.isSideBarPinned);
   const hasMobileToolbar =
     isForcedMobileLayout(appService?.isMobile, isIPhoneDuo) || window.innerWidth < 640;
-  const liftDrawingBar =
-    !!hoveredBookKey && getFooterBarPosition(hasMobileToolbar, isSideBarPinned) === 'absolute';
+  const toolbarPosition = getFooterBarPosition(hasMobileToolbar, isSideBarPinned);
+  const liftDrawingBar = !!hoveredBookKey && toolbarPosition === 'absolute';
+  // It lies over whatever this book has at its bottom edge, which would take the
+  // taps meant for the toolbar (#9300): `in-data-under-toolbar:` puts it below.
+  const isUnderToolbar =
+    !!hoveredBookKey && hoveredBookKey !== bookKey && toolbarPosition === 'fixed';
   const chromeGridInsets = useMemo(
     () => getPageAreaInsets(chromeCellInsets, isSpread),
     [chromeCellInsets, isSpread],
@@ -263,6 +268,7 @@ const BookCellInner: React.FC<BookCellProps> = ({
       // header and footer rendered as siblings of the viewer turn with the
       // page in both layers.
       data-view-transition-root=''
+      data-under-toolbar={isUnderToolbar || undefined}
       className={clsx(
         'relative h-full w-full overflow-hidden',
         appServiceHasRoundedWindow && 'rounded-window',
@@ -299,9 +305,9 @@ const BookCellInner: React.FC<BookCellProps> = ({
       <div ref={slideRef} className='bg-base-100 absolute inset-0'>
         <FoliateViewer
           key={
-            viewSettings.trimComicMargins || viewSettings.trimPDFMargins
+            (viewSettings.trimComicMargins || viewSettings.trimPDFMargins
               ? `${viewerKey}-trim-${viewSettings.keepCoverSpread}`
-              : viewerKey
+              : viewerKey) + (viewSettings.splitWidePages ? '-split' : '')
           }
           bookKey={bookKey}
           bookDoc={bookDoc}
@@ -408,6 +414,7 @@ const BookCellInner: React.FC<BookCellProps> = ({
           <BookmarkPullDown bookKey={bookKey} ribbonHidden={!!hoveredBookKey} slideRef={slideRef} />
           <PageNavigationButtons bookKey={bookKey} isDropdownOpen={isDropdownOpen} />
           <JumpReturn bookKey={bookKey} gridInsets={gridInsets} />
+          <NextBookCard bookKey={bookKey} gridInsets={gridInsets} />
           <SearchResultsNav bookKey={bookKey} gridInsets={gridInsets} />
           <VimCommandLine bookKey={bookKey} gridInsets={gridInsets} />
           <BooknotesNav bookKey={bookKey} gridInsets={gridInsets} toc={bookDoc.toc || []} />

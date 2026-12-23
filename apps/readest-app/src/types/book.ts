@@ -294,6 +294,8 @@ export interface BookLayout {
   scrolledDirection: 'vertical' | 'horizontal';
   webtoonMode: boolean;
   trimComicMargins: boolean;
+  /* Comics only: show a wide page one half at a time (#9233). */
+  splitWidePages: boolean;
   /* Fixed-layout only: freeze the horizontal pan offset of a zoomed page so it
      can't drift sideways out of alignment while scrolling (#5976). */
   lockHorizontalPan: boolean;
@@ -361,7 +363,7 @@ export interface BookStyle {
   useBookLayout: boolean;
 
   // fixed-layout specific
-  zoomMode: 'fit-page' | 'fit-width' | 'original-size' | 'custom';
+  zoomMode: 'fit-page' | 'fit-width' | 'fit-height' | 'original-size' | 'custom';
   spreadMode: 'auto' | 'none';
   keepCoverSpread: boolean;
   invertImgColorInDark: boolean;
@@ -369,6 +371,8 @@ export interface BookStyle {
   applyThemeToPDF: boolean;
   trimPDFMargins: boolean;
   contrast: number;
+  // What tapping the contrast at 100% goes back to (#9248).
+  lastContrast?: number;
 }
 
 export interface BookFont {
