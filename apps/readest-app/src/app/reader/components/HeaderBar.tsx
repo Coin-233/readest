@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { PiScribbleLoop } from 'react-icons/pi';
 import { VscLibrary } from 'react-icons/vsc';
 import { MdOutlineMenu } from 'react-icons/md';
+import { RiFontFamily } from 'react-icons/ri';
 
 import { Insets } from '@/types/misc';
 import { useEnv } from '@/context/EnvContext';
@@ -43,6 +44,7 @@ import TranslationToggler from './TranslationToggler';
 import DuoBookModeToggler from './DuoBookModeToggler';
 import ViewMenu from './ViewMenu';
 import SyncInfoDialog from './SyncInfoDialog';
+import { FontLayoutPanel } from './footerbar/FontLayoutPanel';
 
 interface HeaderBarProps {
   bookKey: string;
@@ -116,6 +118,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
   const [headerWidth, setHeaderWidth] = useState(0);
   const view = getView(bookKey);
   const iconSize18 = useResponsiveSize(18);
+  const iconSize20 = useResponsiveSize(20);
 
   const annotationHovered = useAnnotationHovered(view);
   const isWindowFocusRestore = useWindowFocusRestore();
@@ -408,6 +411,22 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
             <div className='header-tools-end bg-base-100 z-20 ms-auto flex h-full min-w-max items-center gap-x-4 ps-2 max-[350px]:gap-x-2'>
               <TranslationToggler bookKey={bookKey} />
               <NotebookToggler bookKey={bookKey} />
+              {!forceMobileLayout && (
+                <Dropdown
+                  label={_('Font & Layout')}
+                  containerClassName='hidden h-8 sm:flex'
+                  className='exclude-title-bar-mousedown dropdown-bottom dropdown-end'
+                  buttonClassName='btn btn-ghost h-8 min-h-8 w-8 p-0 mt-0'
+                  toggleButton={<RiFontFamily size={iconSize18} />}
+                  onToggle={handleToggleDropdown}
+                >
+                  <FontLayoutPanel
+                    bookKey={bookKey}
+                    variant='popover'
+                    marginIconSize={iconSize20}
+                  />
+                </Dropdown>
+              )}
               <Dropdown
                 label={_('View Options')}
                 containerClassName='h-8'

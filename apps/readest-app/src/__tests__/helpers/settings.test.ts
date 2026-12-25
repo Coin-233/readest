@@ -39,6 +39,7 @@ import {
   getBackgroundTextureSettings,
   getLibraryViewSettings,
   saveViewSettings,
+  saveViewSettingsBatch,
 } from '@/helpers/settings';
 import { useSettingsStore } from '@/store/settingsStore';
 import type { EnvConfigType } from '@/services/environment';
@@ -274,5 +275,56 @@ describe('saveViewSettings', () => {
     await saveViewSettings(envConfig, 'book-1', 'uiLanguage', 'ar', false, false, true);
 
     expect(useSettingsStore.getState().settings.globalViewSettings.uiLanguage).toBe('ar');
+  });
+});
+
+describe('saveViewSettingsBatch', () => {
+  test('global batch updates globalViewSettings once and saves all open books with updated settings', async () => {
+    bookKeys = ['book-1', 'book-2'];
+    const views: Record<string, Partial<ViewSettings>> = {
+      'book-1': { isGlobal: true, defaultFontSize: 20, lineHeight: 2.0 },
+      'book-2': { isGlobal: true, defaultFontSize: 20, lineHeight: 2.0 },
+    };
+    getViewSettingsMock.mockImplementation((key: string) => views[key]);
+    getViewStateMock.mockReturnValue({ isPrimary: true });
+    getConfigMock.mockReturnValue({});
+
+    await saveViewSettingsBatch(envConfig, 'book-1', {
+      defaultFontSize: 16,
+      lineHeight: 1.4,
+    });
+
+    const nextSettings = useSettingsStore.getState().settings;
+    expect(nextSettings.globalViewSettings.defaultFontSize).toBe(16);
+    expect(nextSettings.globalViewSettings.lineHeight).toBe(1.4);
+    expect(useSettingsStore.getState().saveSettings).toHaveBeenCalledTimes(1);
+    expect(views['book-1']?.defaultFontSize).toBe(16);
+    expect(views['book-2']?.defaultFontSize).toBe(16);
+    expect(views['book-1']?.lineHeight).toBe(1.4);
+    expect(views['book-2']?.lineHeight).toBe(1.4);
+    expect(saveConfigMock).toHaveBeenCalledWith(envConfig, 'book-1', {}, nextSettings);
+    expect(saveConfigMock).toHaveBeenCalledWith(envConfig, 'book-2', {}, nextSettings);
+  });
+
+  test('per-book batch (isGlobal=false) only updates the current book without touching globals', async () => {
+    bookKeys = ['book-1', 'book-2'];
+    const views: Record<string, Partial<ViewSettings>> = {
+      'book-1': { isGlobal: false, defaultFontSize: 20, lineHeight: 2.0 },
+      'book-2': { isGlobal: true, defaultFontSize: 20, lineHeight: 2.0 },
+    };
+    getViewSettingsMock.mockImplementation((key: string) => views[key]);
+    const initialSettings = useSettingsStore.getState().settings;
+
+    await saveViewSettingsBatch(envConfig, 'book-1', {
+      defaultFontSize: 16,
+      lineHeight: 1.4,
+    });
+
+    expect(useSettingsStore.getState().settings).toBe(initialSettings);
+    expect(useSettingsStore.getState().saveSettings).not.toHaveBeenCalled();
+    expect(views['book-1']?.defaultFontSize).toBe(16);
+    expect(views['book-1']?.lineHeight).toBe(1.4);
+    expect(views['book-2']?.defaultFontSize).toBe(20);
+    expect(views['book-2']?.lineHeight).toBe(2.0);
   });
 });

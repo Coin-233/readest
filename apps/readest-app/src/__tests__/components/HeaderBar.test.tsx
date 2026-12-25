@@ -216,15 +216,29 @@ describe('HeaderBar sidebar toggle', () => {
 });
 
 describe('HeaderBar font button', () => {
-  it('is gone on every platform, since it opened the last panel rather than Font', () => {
+  it('shows the Font & Layout dropdown on desktop and landscape tablet, and hides it in forced mobile layout', () => {
     useEnvMock.mockReturnValue({ envConfig: {}, appService: { isMobile: false } });
     setViewport(1440, 900);
-    renderHeader();
-    // queryByRole, not querySelector: jsdom's selector engine fails to match
-    // [aria-label="Font & Layout"] on the `&`, so a CSS-based assertion here
-    // passes whether or not the button is rendered.
-    expect(screen.queryByRole('button', { name: 'Font & Layout' })).toBeNull();
+    const { container, unmount } = renderHeader();
+    expect(container.querySelector('[data-dropdown="Font & Layout"]')).not.toBeNull();
     expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull();
+    unmount();
+
+    useEnvMock.mockReturnValue({ envConfig: {}, appService: { isMobile: true } });
+    setViewport(1194, 834);
+    const landscape = renderHeader();
+    expect(landscape.container.querySelector('[data-dropdown="Font & Layout"]')).not.toBeNull();
+    landscape.unmount();
+
+    setViewport(834, 1194);
+    const portrait = renderHeader();
+    expect(portrait.container.querySelector('[data-dropdown="Font & Layout"]')).toBeNull();
+    portrait.unmount();
+
+    isIPhoneDuo = true;
+    setViewport(951, 669);
+    const duo = renderHeader();
+    expect(duo.container.querySelector('[data-dropdown="Font & Layout"]')).toBeNull();
   });
 });
 

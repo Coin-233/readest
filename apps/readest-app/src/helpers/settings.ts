@@ -114,6 +114,81 @@ export const saveViewSettings = async <K extends keyof ViewSettings>(
   }
 };
 
+export const saveViewSettingsBatch = async (
+  envConfig: EnvConfigType,
+  bookKey: string,
+  updates: Partial<ViewSettings>,
+  skipGlobal = false,
+  applyStyles = true,
+  isGlobal?: boolean,
+) => {
+  const entries = Object.entries(updates) as [
+    keyof ViewSettings,
+    ViewSettings[keyof ViewSettings],
+  ][];
+  if (entries.length === 0) return;
+
+  const { settings, setSettings, saveSettings } = useSettingsStore.getState();
+  const { bookKeys, getView, getViewState, getViewSettings, setViewSettings } =
+    useReaderStore.getState();
+  const { getConfig, saveConfig } = useBookDataStore.getState();
+
+  const applyViewSettings = async (targetBookKey: string, effectiveSettings: SystemSettings) => {
+    const viewSettings = getViewSettings(targetBookKey);
+    const viewState = getViewState(targetBookKey);
+    if (!targetBookKey || !viewSettings) return;
+
+    let changed = false;
+    for (const [key, value] of entries) {
+      if (viewSettings[key] !== value) {
+        Object.assign(viewSettings, { [key]: value });
+        changed = true;
+      }
+    }
+    if (!changed) return;
+
+    setViewSettings(targetBookKey, viewSettings);
+    if (applyStyles) {
+      const view = getView(targetBookKey);
+      view?.renderer.setStyles?.(getStyles(viewSettings));
+      applyTranslationStyle(viewSettings);
+    }
+    const config = getConfig(targetBookKey);
+    if (viewState?.isPrimary && config) {
+      await saveConfig(envConfig, targetBookKey, config, effectiveSettings);
+    }
+  };
+
+  const isSettingsGlobal = isGlobal ?? getViewSettings(bookKey)?.isGlobal ?? true;
+  if (isSettingsGlobal && !skipGlobal) {
+    const nextGlobalViewSettings = { ...settings.globalViewSettings };
+    let globalChanged = false;
+    for (const [key, value] of entries) {
+      if (nextGlobalViewSettings[key] !== value) {
+        Object.assign(nextGlobalViewSettings, { [key]: value });
+        globalChanged = true;
+      }
+    }
+    const nextSettings: SystemSettings = globalChanged
+      ? { ...settings, globalViewSettings: nextGlobalViewSettings }
+      : settings;
+    if (globalChanged) {
+      setSettings(nextSettings);
+    }
+
+    await Promise.all([
+      globalChanged ? saveSettings(envConfig, nextSettings) : Promise.resolve(),
+      (async () => {
+        for (const targetBookKey of bookKeys) {
+          await applyViewSettings(targetBookKey, nextSettings);
+        }
+      })(),
+    ]);
+  } else if (bookKey) {
+    await applyViewSettings(bookKey, settings);
+  }
+};
+
 export const saveSysSettings = async <K extends keyof SystemSettings>(
   envConfig: EnvConfigType,
   key: K,
