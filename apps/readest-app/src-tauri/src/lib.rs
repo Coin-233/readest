@@ -80,7 +80,7 @@ use tauri_plugin_native_bridge::{NativeBridgeExt, OpenExternalUrlRequest};
 use tauri_plugin_oauth::start;
 #[cfg(not(target_os = "android"))]
 use tauri_plugin_opener::OpenerExt;
-use transfer_file::{download_file, upload_file};
+use transfer_file::{cancel_download, download_file, upload_file};
 
 #[cfg(any(desktop, target_os = "ios"))]
 fn allow_file_in_scopes<R: tauri::Runtime>(app: &AppHandle<R>, files: Vec<PathBuf>) {
@@ -584,6 +584,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_server,
             download_file,
+            cancel_download,
             upload_file,
             get_environment_variable,
             get_executable_dir,
@@ -865,7 +866,14 @@ pub fn run() {
             let init_script = format!(
                 r#"
                     window.__READEST_APP_RUN_ID__ = "{app_run_id}";
-                    if ({is_eink}) window.__READEST_IS_EINK = true;
+                    if ({is_eink}) {{
+                        window.__READEST_IS_EINK = true;
+                        // The settings, which may turn this off, load after the first paint.
+                        // Android also runs this script in the books' frames.
+                        if (window === window.top) {{
+                            document.documentElement.setAttribute('data-eink', 'true');
+                        }}
+                    }}
                     if ({cli_access}) window.__READEST_CLI_ACCESS = true;
                     if ({is_appimage}) window.__READEST_IS_APPIMAGE = true;
                     if ({updater_disabled}) window.__READEST_UPDATER_DISABLED = true;
@@ -900,11 +908,6 @@ pub fn run() {
             let app_handle = app.handle().clone();
             let win_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .background_throttling(BackgroundThrottlingPolicy::Disabled)
-                .background_color(if is_eink {
-                    tauri::window::Color(255, 255, 255, 255)
-                } else {
-                    tauri::window::Color(50, 49, 48, 255)
-                })
                 .initialization_script(&init_script)
                 .on_navigation(move |url| {
                     if url.scheme() == "alipays" || url.scheme() == "alipay" {
@@ -930,6 +933,11 @@ pub fn run() {
                     }
                     true
                 });
+
+            // On Android, MainActivity picks this colour (LaunchTheme.kt).
+            #[cfg(not(target_os = "android"))]
+            let win_builder =
+                win_builder.background_color(tauri::window::Color(50, 49, 48, 255));
 
             #[cfg(desktop)]
             let win_builder = {

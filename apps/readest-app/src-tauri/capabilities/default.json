@@ -159,6 +159,9 @@
       "allow": [
         {
           "url": "alipays:*"
+        },
+        {
+          "url": "macappstore://apps.apple.com/app/id6738622779*"
         }
       ]
     },
@@ -213,6 +216,7 @@
     "native-bridge:default",
     "allow-start-server",
     "allow-download-file",
+    "allow-cancel-download",
     "allow-upload-file",
     "allow-get-environment-variable",
     "allow-get-executable-dir",

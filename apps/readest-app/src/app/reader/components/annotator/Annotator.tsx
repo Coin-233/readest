@@ -48,6 +48,7 @@ import { useReadwiseSync } from '../../hooks/useReadwiseSync';
 import { useHardcoverSync } from '../../hooks/useHardcoverSync';
 import { usePageboundSync } from '../../hooks/usePageboundSync';
 import { useNeoDBSync } from '../../hooks/useNeoDBSync';
+import { useAniListSync } from '../../hooks/useAniListSync';
 import { useNotionSync } from '../../hooks/useNotionSync';
 import { useObsidianSync } from '../../hooks/useObsidianSync';
 import { useTextSelector } from '../../hooks/useTextSelector';
@@ -55,6 +56,7 @@ import { useXRayAutoUpdate } from '../../hooks/useXRayAutoUpdate';
 import { useXRayNames } from '../../hooks/useXRayNames';
 import { useSaveBooknoteNoteText } from '../../hooks/useSaveBooknoteNoteText';
 import KOSyncConflictResolver from '../KOSyncResolver';
+import { getPdfCfiRange } from '@/utils/pdfText';
 import { placeToolbar, Point, Position, Rect, TextSelection } from '@/utils/sel';
 import {
   getPopupPosition,
@@ -188,6 +190,7 @@ const PositionFollowers: React.FC<{
   const { pullPrompt, resolvePull } = useHardcoverSync(bookKey);
   usePageboundSync(bookKey);
   useNeoDBSync(bookKey);
+  useAniListSync(bookKey);
 
   useEffect(() => {
     if (!progress) return;
@@ -712,6 +715,8 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   const getAnnotationText = useCallback(
     async (range: Range) => {
       transformCtx['content'] = getTextFromRange(range, ['rt', 'rp', 'rtc']);
+      transformCtx['viewSettings'] = getViewSettings(bookKey)!;
+      transformCtx['primaryLanguage'] = primaryLang;
       return await transformContent(transformCtx);
     },
     [primaryLang, transformCtx],
@@ -1401,8 +1406,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     //  - Batch the saveConfig write at the end (one IPC instead of N).
     //  - Skip entirely if there are no annotations missing a page.
     const config = getConfig(bookKey);
-    const allAnnotations = config?.booknotes ?? [];
-    const pending = allAnnotations.filter((a) => !a.deletedAt && a.cfi && !a.page);
+    const pending = (config?.booknotes ?? []).filter((a) => !a.deletedAt && a.cfi && !a.page);
     if (pending.length === 0) return;
     pending.sort((a, b) => CFI.compare(a.cfi, b.cfi));
 
@@ -1441,11 +1445,19 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
         return;
       }
       const annotation = pending[i++];
-      if (annotation && !annotation.page) {
+      if (annotation) {
         try {
           const progress = await view.getCFIProgress(annotation.cfi);
-          if (!cancelled && progress) {
-            annotation.page = progress.location.current + 1;
+          // The note as it is now: since the book opened it may have been changed
+          // or moved. It goes straight into the current list, which closing the
+          // book saves, and is a new object, or a drawing's file isn't written.
+          const booknotes = getConfig(bookKey)?.booknotes ?? [];
+          const at = booknotes.findIndex(
+            ({ id, cfi }) => id === annotation.id && cfi === annotation.cfi,
+          );
+          const note = booknotes[at];
+          if (!cancelled && progress && note && !note.page) {
+            booknotes[at] = { ...note, page: progress.location.current + 1 };
             touched = true;
           }
         } catch (err) {
@@ -1456,7 +1468,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       if (i < pending.length) {
         scheduledHandle = setTimeout(tick, TICK_GAP_MS);
       } else if (touched) {
-        const updatedConfig = updateBooknotes(bookKey, allAnnotations);
+        const updatedConfig = updateBooknotes(bookKey, getConfig(bookKey)?.booknotes ?? []);
         if (updatedConfig) {
           saveConfig(envConfig, bookKey, updatedConfig, settings);
         }
@@ -1812,7 +1824,9 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     // popup mapped into the pristine section (absent for data-attribute
     // footnotes, which have no real text node to anchor to). Resolve it
     // before the toast so an unanchorable excerpt isn't reported as saved.
-    const cfi = selection.popup ? selection.cfi : view?.getCFI(selection.index, selection.range);
+    const cfi = selection.popup
+      ? selection.cfi
+      : view?.getCFI(selection.index, getPdfCfiRange(selection.range));
     if (!cfi) return;
 
     const { booknotes: annotations = [] } = config;
@@ -1866,7 +1880,8 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   const getSelectionLink = (linkType: AnnotationLinkType): string | null => {
     if (!selection) return null;
     const cfi =
-      selection.cfi || (selection.popup ? null : view?.getCFI(selection.index, selection.range));
+      selection.cfi ||
+      (selection.popup ? null : view?.getCFI(selection.index, getPdfCfiRange(selection.range)));
     if (!cfi) return null;
     const noteId = config.booknotes?.find((note) => note.cfi === cfi && !note.deletedAt)?.id;
     return buildAnnotationUrl(
@@ -2000,7 +2015,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     const parts = selection.segments ?? [selection];
     const keepCfi = keepsSelectionCfi(selection);
     const cfis = parts.map((part) =>
-      keepCfi ? selection.cfi : view?.getCFI(part.index, part.range),
+      keepCfi ? selection.cfi : view?.getCFI(part.index, getPdfCfiRange(part.range)),
     );
     const findExisting = (cfi: string) =>
       annotations.findIndex(
@@ -2176,7 +2191,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     const created = handleHighlight(false, undefined, true);
     const cfi = keepsSelectionCfi(selection)
       ? selection.cfi
-      : view?.getCFI(selection.index, selection.range);
+      : view?.getCFI(selection.index, getPdfCfiRange(selection.range));
     const target =
       created[0] ??
       getConfig(bookKey)?.booknotes?.find(
