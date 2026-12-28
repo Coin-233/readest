@@ -5,7 +5,7 @@ import { findGlossWord } from '@/app/reader/utils/wordlensRuby';
 import { xrayNameAt } from '@/app/reader/utils/xrayNames';
 import { TURN_GESTURE_LEFT_INSET_ATTRIBUTE } from './brightnessGesture';
 import { getReadingSurfaceModal, hasReaderModal } from './readerOverlay';
-import { hasScrollRoomY } from './wheelGesture';
+import { getEventTime, hasScrollRoomY } from './wheelGesture';
 import { toParentViewportPoint } from './annotatorUtil';
 import { isTextAtPoint } from './crossDocSelection';
 import {
@@ -523,6 +523,7 @@ export const handleWheel = (bookKey: string, event: WheelEvent) => {
       type: 'iframe-wheel',
       bookKey,
       nativeScrollY: isFixedLayoutScrollingY(event),
+      eventTime: getEventTime(event),
       deltaMode: event.deltaMode,
       deltaX: event.deltaX,
       deltaY: event.deltaY,
@@ -722,6 +723,9 @@ export const handleClick = (
   }
 
   lastClickTime = now;
+  // Where the reader tapped: a page still turning can move the frame by a page
+  // before this click is posted, and the tap would land on the other side.
+  const { windowX: tappedX } = getWindowPoint(event, event.view);
 
   const postSingleClick = () => {
     // Native captured-turn recognition is delivered through postMessage and
@@ -835,6 +839,7 @@ export const handleClick = (
         clientY: event.clientY,
         offsetX: event.offsetX,
         offsetY: event.offsetY,
+        tappedX,
         ...getWindowPoint(event, event.view),
         ...getKeyStatus(event),
         ...(pageMedia && { media: pageMedia }),

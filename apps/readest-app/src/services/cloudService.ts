@@ -112,14 +112,10 @@ export async function deleteBook(
     }
   }
   if ((deleteAction === 'cloud' || deleteAction === 'both') && book.uploadedAt) {
-    const fps = [getRemoteBookFilename(book), getCoverFilename(book)];
+    // The book file goes last: uploadedAt stays if a delete fails, and stands for it.
+    const fps = [getCoverFilename(book), getRemoteBookFilename(book)];
     for (const fp of fps) {
-      const cfp = `${CLOUD_BOOKS_SUBDIR}/${fp}`;
-      try {
-        deleteCloudFile(cfp);
-      } catch (error) {
-        console.log('Failed to delete uploaded file:', error);
-      }
+      await deleteCloudFile(`${CLOUD_BOOKS_SUBDIR}/${fp}`);
     }
     void purgeCloudBookData(book.hash);
     book.uploadedAt = null;
@@ -128,9 +124,18 @@ export async function deleteBook(
     // and the next pull marks the book uploaded again (#8352).
     book.updatedAt = Math.max(Date.now(), book.updatedAt + 1);
   }
+  // The articles a feed synced are in storage too, with no uploadedAt (#9348).
+  if ((deleteAction === 'cloud' || deleteAction === 'both') && isFeedBook(book)) {
+    void purgeCloudBookData(book.hash);
+  }
   // A feed never sets uploadedAt, but its custom cover can be in storage (#9096).
-  if ((deleteAction === 'cloud' || deleteAction === 'both') && isFeedBook(book) && book.coverHash) {
-    deleteCloudFile(`${CLOUD_BOOKS_SUBDIR}/${getCoverFilename(book)}`);
+  // A purge has cleared its hash by now, and left the stamp (#9348).
+  if (
+    (deleteAction === 'cloud' || deleteAction === 'both') &&
+    isFeedBook(book) &&
+    (book.coverHash || book.coverUpdatedAt)
+  ) {
+    await deleteCloudFile(`${CLOUD_BOOKS_SUBDIR}/${getCoverFilename(book)}`);
   }
 }
 
@@ -212,12 +217,7 @@ export async function deleteReplicaBundleFromCloud(
   filenames: string[],
 ): Promise<void> {
   for (const filename of filenames) {
-    const cfp = replicaCloudKey(kind, replicaId, filename);
-    try {
-      await deleteCloudFile(cfp);
-    } catch (error) {
-      console.log(`Failed to delete replica file ${cfp}:`, error);
-    }
+    await deleteCloudFile(replicaCloudKey(kind, replicaId, filename));
   }
 }
 

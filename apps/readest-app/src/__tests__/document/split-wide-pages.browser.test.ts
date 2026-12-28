@@ -4,9 +4,10 @@ import { cdp } from 'vitest/browser';
 import { isRendered } from '@/app/reader/utils/followRange';
 import { type Crop, originalPageRect, originalPageRects } from '@/app/reader/utils/pageMargins';
 import { bindSplitPages, splitWidePage } from '@/app/reader/utils/splitWidePages';
-import { cropPDFPage } from '@/app/reader/utils/trimPDFMargins';
+import { cropPDFPage, getPDFPage, withTrimmedPDFMargins } from '@/app/reader/utils/trimPDFMargins';
 import { DocumentLoader } from '@/libs/document';
 import type { FoliateView } from '@/types/view';
+import { delayStops } from './delay-stops';
 
 const HASH = 'spread';
 let view: FoliateView | null = null;
@@ -65,7 +66,7 @@ const makePDF = () => {
   return new File([pdf], 'spread.pdf', { type: 'application/pdf' });
 };
 
-const openBook = async (file: File, dir: string, flow = 'paginated', crop?: Crop) => {
+const openBook = async (file: File, dir: string, flow = 'paginated', crop?: Crop | 'auto') => {
   await import('foliate-js/view.js');
   const { book } = await new DocumentLoader(file).open();
   book.dir = dir;
@@ -73,14 +74,14 @@ const openBook = async (file: File, dir: string, flow = 'paginated', crop?: Crop
   view = v;
   v.style.cssText = 'display:block;width:390px;height:720px';
   document.body.append(v);
-  await v.open(book);
+  await v.open(crop === 'auto' ? withTrimmedPDFMargins(book, v) : book);
   v.renderer.setAttribute('spread', 'none');
   v.renderer.setAttribute('flow', flow);
   v.addEventListener('load', (event) => {
     const { doc, index } = (event as CustomEvent).detail;
-    // As Trim White Margins does before.
-    if (crop && index === 1) cropPDFPage(doc, crop);
-    splitWidePage(doc, book, v.renderer, index, index === 1 ? crop : undefined);
+    const area = crop === 'auto' ? getPDFPage(doc)?.crop : index === 1 ? crop : undefined;
+    if (area && crop !== 'auto') cropPDFPage(doc, area);
+    splitWidePage(doc, book, v.renderer, index, area);
   });
   bindSplitPages(v, HASH);
   return v.renderer;
@@ -270,9 +271,11 @@ describe('Split Wide Pages in vertical scrolling (#2611)', () => {
     };
     /** Waits until the strip stands still, and for a page that has yet to load. */
     const settle = async (r: FoliateView['renderer']) => {
+      // A swipe is over once the browser no longer stops it at the pages.
+      const rest = () => (r.style.scrollSnapType ? NaN : r.scrollTop);
       let last = -1;
-      for (let tries = 0; tries < 15 && (last !== r.scrollTop || !whole(r)); tries++) {
-        last = r.scrollTop;
+      for (let tries = 0; tries < 15 && (last !== rest() || !whole(r)); tries++) {
+        last = rest();
         await new Promise((resolve) => setTimeout(resolve, 300));
       }
     };
@@ -311,10 +314,14 @@ describe('Split Wide Pages in vertical scrolling (#2611)', () => {
       expect(whole(r)).toBe('2b');
     });
 
-    it.each(cases)(
-      'swipes to the next half, near or far (%s, %i px wide)',
-      async (kind, width) => {
+    it.each([
+      ...cases.map(([kind, width]) => [kind, width, 'an idle'] as const),
+      ['pdf', 700, 'a busy'] as const,
+    ])(
+      'swipes to the next half, near or far (%s, %i px wide) on %s machine',
+      async (kind, width, machine) => {
         const r = await openAt(kind, width, 1);
+        if (machine === 'a busy') delayStops(r);
         const swipe = async (from: number, to: number) => {
           let [x, y] = [width / 2, 0];
           for (let w: Window = window; w !== w.parent; w = w.parent) {
@@ -468,6 +475,16 @@ describe('Split Wide Pages in vertical scrolling (#2611)', () => {
 });
 
 describe('Split Wide Pages of a PDF in paged reading (#2611)', () => {
+  it('keeps a tall page whole when trimming leaves a wide strip of text', async () => {
+    const url = new URL('../fixtures/data/sample-alice.pdf', import.meta.url);
+    const file = new File([await (await fetch(url)).blob()], 'alice.pdf');
+    const r = await openBook(file, 'ltr', 'paginated', 'auto');
+    await r.goTo({ index: view!.book.sections.length - 1 });
+    const crop = getPDFPage(shownPage(r))!.crop!;
+    expect(crop.width).toBeGreaterThan(crop.height);
+    expect(r.atEnd).toBe(true);
+  });
+
   it.each([
     ['ltr', 'left', 'right', BLUE, RED],
     ['rtl', 'right', 'left', RED, BLUE],

@@ -18,7 +18,7 @@ import {
   ParagraphPresentation,
 } from '@/utils/paragraphPresentation';
 import { getTextSubRange, rangeTextExcludingInert } from '@/services/tts/wordHighlight';
-import { getIndexFromCfi } from '@/utils/cfi';
+import { getSectionIndex } from '@/utils/cfi';
 import { isRangeLike } from '@/utils/range';
 import { getHighlightColorHex } from '../../utils/annotatorUtil';
 import { getBaseFontFamily } from '@/utils/style';
@@ -656,7 +656,7 @@ const ParagraphOverlay: React.FC<ParagraphOverlayProps> = ({
     const groups = new Map<string, { css: string; ranges: Range[] }>();
     for (const note of booknotes) {
       if (note.type !== 'annotation' || note.deletedAt || !note.style || !note.color) continue;
-      if (getIndexFromCfi(note.cfi) !== index) continue;
+      if (getSectionIndex(view?.book, note.cfi) !== index) continue;
       const offsets: { start: number; end: number }[] = [];
       try {
         const anchor = view.resolveCFI(note.cfi)?.anchor(doc);
@@ -704,6 +704,7 @@ const ParagraphOverlay: React.FC<ParagraphOverlayProps> = ({
 
   const handleTouchStart = useCallback(
     (e: React.TouchEvent) => {
+      if (viewSettings?.disableSwipe) return;
       // A finger on a selected paragraph is dragging the selection, not swiping.
       if (getCloneSelection()) return;
       const touchStartY = e.touches[0]?.clientY ?? 0;
@@ -866,16 +867,18 @@ const ParagraphOverlay: React.FC<ParagraphOverlayProps> = ({
             ? 'right'
             : null;
 
-      const action = zone
-        ? getParagraphActionForZone(zone, activePresentation ?? viewSettings)
-        : null;
+      const action =
+        zone && !viewSettings?.disableClick
+          ? getParagraphActionForZone(zone, activePresentation ?? viewSettings)
+          : null;
       const act = () => {
         if (action === 'prev') {
           eventDispatcher.dispatch('paragraph-prev', { bookKey });
         } else if (action === 'next') {
           eventDispatcher.dispatch('paragraph-next', { bookKey });
         } else {
-          // A tap in the neutral center zone reveals the controls so the exit
+          // A tap in the neutral center zone, or anywhere while Click to Paginate
+          // is off, reveals the controls so the exit
           // button stays reachable on touch after the bar has auto-hidden.
           eventDispatcher.dispatch('paragraph-show-controls', { bookKey });
         }

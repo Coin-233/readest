@@ -18,7 +18,7 @@ export const escapeXML = (text: string): string =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const XML_ESCAPES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-const unescapeXMLText = (text: string) =>
+export const unescapeXMLText = (text: string) =>
   text.replace(/&(amp|lt|gt|quot|apos);/g, (_, name: string) => XML_ESCAPES[name]!);
 
 export const genSSML = (lang: string, text: string, voice: string, rate: number) => {
@@ -168,6 +168,7 @@ export const parseSSMLMarks = (
   let activeMark: string | null = null;
   let currentLang = defaultLang;
   let explicitLangDepth = 0;
+  let currentVoice: string | undefined;
   const langStack: string[] = [];
 
   // A tag cuts a sentence into fragments. The language comes from all of the
@@ -194,7 +195,13 @@ export const parseSSMLMarks = (
       if (text && activeMark && isValidMark(text, options?.keepPunctuationMarks)) {
         const offset = plainText.length;
         plainText += text;
-        marks.push({ offset, name: activeMark, text, language: currentLang });
+        marks.push({
+          offset,
+          name: activeMark,
+          text,
+          language: currentLang,
+          ...(currentVoice && { voice: currentVoice }),
+        });
         markScopes.push(key);
         markExplicitLang.push(explicitLangDepth > 0);
       } else {
@@ -210,6 +217,9 @@ export const parseSSMLMarks = (
         if (nameMatch) {
           activeMark = nameMatch[1]!;
         }
+      } else if (tagName === 'voice') {
+        const voice = isEnd ? undefined : attr?.match(/name="([^"]+)"/)?.[1];
+        currentVoice = voice && decodeURIComponent(voice);
       } else if (tagName === 'lang') {
         if (!isEnd) {
           langStack.push(currentLang);

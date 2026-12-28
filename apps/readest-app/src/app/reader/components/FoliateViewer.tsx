@@ -50,11 +50,13 @@ import { grimmoryProgressProvider } from '../hooks/grimmoryProgressProvider';
 import { useKOSync } from '../hooks/useKOSync';
 import { useFileSync } from '../hooks/useFileSync';
 import {
+  addFallbackFonts,
   applyEinkModeAttribute,
   applyOrientationMedia,
   applyViewportUnits,
   applyFixedlayoutStyles,
   applyImageStyle,
+  applyMainTextMark,
   applyNamespacedAttributes,
   applyLinkHitArea,
   applyScrollbarStyle,
@@ -75,11 +77,15 @@ import { applyScrollableStyle, applyTableTouchScroll } from '@/utils/scrollable'
 import { type ClaimSwipe, watchSwipes } from '@/utils/swipePaging';
 import { bindInlineEventHandlers } from '@/utils/inlineEventHandlers';
 import { classifyAndTagStandaloneDiagrams } from '@/utils/imageClassifier';
-import { mountAdditionalFonts, mountCustomFont } from '@/styles/fonts';
+import { mountAdditionalFonts, mountCustomFont, mountCustomFonts } from '@/styles/fonts';
 import { mountDarkMonochromeFilter, mountWhiteTransparencyFilter } from '@/utils/imageBackground';
 import { bindSplitPages, splitWidePage } from '@/app/reader/utils/splitWidePages';
 import { trimComicMargins } from '@/app/reader/utils/trimComicMargins';
-import { getPDFPage, withTrimmedPDFMargins } from '@/app/reader/utils/trimPDFMargins';
+import {
+  getPDFPage,
+  withCustomPDFCrop,
+  withTrimmedPDFMargins,
+} from '@/app/reader/utils/trimPDFMargins';
 import { layoutWarichu, relayoutWarichu } from '@/utils/warichu';
 import { refreshSectionGlosses, whenSelectionClears } from '@/app/reader/utils/wordlensSection';
 import { keepScrolledPosition } from '@/app/reader/utils/keepScrolledPosition';
@@ -88,7 +94,8 @@ import { useVocabularyStore } from '@/store/vocabularyStore';
 import { vocabularyLang } from '@/services/vocabulary/entry';
 import { initVocabularySync } from '@/services/vocabulary/vocabularySync';
 import { getBookDirFromLanguage, getBookDirFromWritingMode } from '@/utils/book';
-import { getIndexFromCfi } from '@/utils/cfi';
+import { getSectionIndex } from '@/utils/cfi';
+import { isFeedBook } from '@/services/rss/feedBookUrl';
 import { useUICSS } from '@/hooks/useUICSS';
 import {
   handleKeydown,
@@ -109,6 +116,7 @@ import {
   setImageViewerGesture,
 } from '../utils/iframeEventHandlers';
 import { getCurrentRendererLayout, useDuoPose } from '@/hooks/useDuoPose';
+import { getMinColumnRatio } from '@/utils/config';
 import { applyRendererLayout } from '@/utils/duo';
 import { getLockedPanX } from '../utils/lockedPan';
 import { getDirFromUILanguage } from '@/utils/rtl';
@@ -138,6 +146,7 @@ import { isCJKLang } from '@/utils/lang';
 import { getLocale } from '@/utils/misc';
 import { isMetered } from '@/utils/network';
 import { eventDispatcher } from '@/utils/event';
+import { releaseScreen } from '@/utils/holdScreen';
 import { isFontType } from '@/utils/font';
 import { getScrollGapAttr } from '@/utils/webtoon';
 import { observeDynamicResources } from '@/utils/dynamicResources';
@@ -152,6 +161,7 @@ import AutoScrollSpeedOverlay from './AutoScrollSpeedOverlay';
 import Spinner from '@/components/Spinner';
 import KOSyncConflictResolver from './KOSyncResolver';
 import ImageViewer from './ImageViewer';
+import type { PinnedImageData } from './PinnedImage';
 import ImageContextMenu from './ImageContextMenu';
 import TableViewer from './TableViewer';
 import ExternalLinkConfirm from './ExternalLinkConfirm';
@@ -214,7 +224,8 @@ const FoliateViewer: React.FC<{
   config: BookConfig;
   gridInsets: Insets;
   contentInsets: Insets;
-}> = ({ bookKey, bookDoc, config, gridInsets, contentInsets: insets }) => {
+  onPinImage?: (image: PinnedImageData) => void;
+}> = ({ bookKey, bookDoc, config, gridInsets, contentInsets: insets, onPinImage }) => {
   const _ = useTranslation();
   const searchParams = useSearchParams();
   const { appService, envConfig } = useEnv();
@@ -222,7 +233,17 @@ const FoliateViewer: React.FC<{
     useThemeStore();
   const duoPose = useDuoPose();
   const { settings } = useSettingsStore();
-  const { loadFont, loadCustomFonts, getLoadedFonts, getAvailableFonts } = useCustomFontStore();
+  const {
+    fonts,
+    folderFonts,
+    loadFont,
+    loadFolderFonts,
+    loadUsedFonts,
+    letGoOfUnusedFonts,
+    loadCustomFonts,
+    getLoadedFonts,
+    getAvailableFonts,
+  } = useCustomFontStore();
   // Per-field selectors — see store/readerProgressStore.ts header for the
   // "destructure-subscribes-the-whole-store" rationale.
   const getView = useReaderStore((s) => s.getView);
@@ -599,14 +620,12 @@ const FoliateViewer: React.FC<{
           const type = normalizeMediaType(detail.type);
           // the loader reads the type after the data resolves
           detail.type = section ? getSectionDocumentType(type) : type;
-          if (viewSettings && detail.type === 'text/css')
-            return transformStylesheet(
-              data,
-              width,
-              height,
-              viewSettings.vertical,
-              bookData?.isFixedLayout,
-            );
+          if (viewSettings && detail.type === 'text/css') {
+            const { vertical } = viewSettings;
+            const isFixedLayout = bookData?.isFixedLayout;
+            const css = transformStylesheet(data, width, height, vertical, isFixedLayout);
+            return isFixedLayout ? css : addFallbackFonts(css, viewSettings);
+          }
           if (detail.type === 'image/svg+xml' && !viewSettings?.allowScript) {
             return sanitizeSvg(data);
           }
@@ -709,12 +728,13 @@ const FoliateViewer: React.FC<{
         }
         const view = viewRef.current;
         if (view) applyViewportUnits(detail.doc, view.clientWidth, view.clientHeight, newVertical);
-        mountAdditionalFonts(detail.doc, isCJKLang(bookData.book?.primaryLanguage));
+        mountAdditionalFonts(detail.doc, isCJKLang(bookData.book?.primaryLanguage), viewSettings);
       }
 
       getLoadedFonts().forEach((font) => {
         mountCustomFont(detail.doc, font);
       });
+      void loadUsedFonts(envConfig, viewSettings, detail.doc);
 
       if (bookDoc.rendition?.layout === 'pre-paginated') {
         const format = bookData.book?.format;
@@ -742,6 +762,7 @@ const FoliateViewer: React.FC<{
       mountWhiteTransparencyFilter(detail.doc);
       mountDarkMonochromeFilter(detail.doc, getThemeCode().fg);
       applyImageStyle(detail.doc, useThemeStore.getState().isDarkMode, bookData?.isFixedLayout);
+      applyMainTextMark(detail.doc);
       applyScrollableStyle(detail.doc);
       applyTableTouchScroll(detail.doc);
       // Read the theme live: `useFoliateEvents` binds this handler once, so the
@@ -788,14 +809,15 @@ const FoliateViewer: React.FC<{
 
       setTimeout(() => {
         const sectionIndex = detail.index;
-        const booknotes = config.booknotes || [];
+        // Read here, not captured: a sync can have deleted some since the book opened.
+        const booknotes = getBookData(bookKey)?.config?.booknotes || [];
         booknotes
           .filter(
             (item) =>
               !item.deletedAt &&
               item.type === 'annotation' &&
               item.style &&
-              getIndexFromCfi(item.cfi) === sectionIndex,
+              getSectionIndex(bookDoc, item.cfi) === sectionIndex,
           )
           .map((annotation) => {
             try {
@@ -878,6 +900,7 @@ const FoliateViewer: React.FC<{
   // Re-render hints when this language's Learning / Mastered marks change, not
   // on every lookup the vocabulary records.
   const vocabularyMarksSignature = useVocabularyStore((s) => {
+    if (!viewSettings?.wordLensEnabled) return;
     const { learning, mastered } = s.getLearningAndMastered(
       vocabularyLang(getBookData(bookKey)?.book?.primaryLanguage),
     );
@@ -890,7 +913,7 @@ const FoliateViewer: React.FC<{
       .load(appService)
       .then(() => initVocabularySync());
   }, [appService]);
-  const buildWordLensCtx = (bookLang?: string | null) => {
+  const buildWordLensCtx = (settings: ViewSettings, bookLang?: string | null) => {
     // Read the live setting (not the first-render `settings` snapshot closed over
     // by the empty-deps `stabilizedHandler`) so toggling Auto-download mid-session
     // takes effect on the next section refresh.
@@ -902,7 +925,9 @@ const FoliateViewer: React.FC<{
       bookLang,
       appLang: getLocale(),
       allowDownload,
-      vocabulary: useVocabularyStore.getState().getLearningAndMastered(vocabularyLang(bookLang)),
+      vocabulary: settings.wordLensEnabled
+        ? useVocabularyStore.getState().getLearningAndMastered(vocabularyLang(bookLang))
+        : undefined,
       onGlossesChanged: () => eventDispatcher.dispatch('wordlens-glosses-changed', { bookKey }),
       keepPosition: (doc: Document, change: () => void) => {
         const renderer = viewRef.current?.renderer;
@@ -953,7 +978,7 @@ const FoliateViewer: React.FC<{
           relayoutWarichu(doc);
         }
         if (vs && appService && !isFixedLayout) {
-          void refreshSectionGlosses(doc, vs, buildWordLensCtx(bookLang));
+          void refreshSectionGlosses(doc, vs, buildWordLensCtx(vs, bookLang));
         }
       }
     }
@@ -1300,8 +1325,12 @@ const FoliateViewer: React.FC<{
         setCoverSpread(bookDoc, viewSettings.keepCoverSpread);
       }
 
-      const trimPDF = bookData?.book?.format === 'PDF' && viewSettings.trimPDFMargins;
-      await view.open(trimPDF ? withTrimmedPDFMargins(bookDoc, view) : bookDoc);
+      const isPDF = bookData?.book?.format === 'PDF';
+      const crop = isPDF && viewSettings.pdfCrop?.enabled ? viewSettings.pdfCrop : undefined;
+      const trimPDF = isPDF && viewSettings.trimPDFMargins;
+      if (crop && !trimPDF) withCustomPDFCrop(view, crop);
+      const { sections } = bookDoc;
+      await view.open(trimPDF ? withTrimmedPDFMargins(bookDoc, view, crop) : bookDoc);
       // make sure we can listen renderer events after opening book
       if (cancelled) {
         view.close();
@@ -1313,6 +1342,8 @@ const FoliateViewer: React.FC<{
         bindSplitPages(view, hash);
       }
       setFoliateView(bookKey, view);
+      // Another pane of this feed took in new articles meanwhile.
+      if (bookDoc.sections !== sections) await view.extend();
 
       const { book } = view;
 
@@ -1338,7 +1369,7 @@ const FoliateViewer: React.FC<{
           // foliate reads `detail.url` as soon as this handler returns, then
           // returns it from its async loadItem, so it waits for the promise.
           if (font) {
-            detail.url = loadFont(envConfig, font.id).then(
+            detail.url = loadFont(envConfig, font.id, true).then(
               (font) => font.blobUrl,
               () => undefined,
             );
@@ -1476,6 +1507,7 @@ const FoliateViewer: React.FC<{
           view.renderer.panX = config.panX;
         }
       } else {
+        view.renderer.setAttribute('min-column-ratio', `${getMinColumnRatio()}`);
         view.renderer.setAttribute('max-column-count', `${maxColumnCount}`);
         view.renderer.setAttribute('max-inline-size', `${maxInlineSize}px`);
         view.renderer.setAttribute('max-block-size', `${maxBlockSize}px`);
@@ -1493,7 +1525,14 @@ const FoliateViewer: React.FC<{
       const thisId = bookKey.split('-')[0];
       const overrideLocation = !currentCfi && cfiParam && primaryId === thisId ? cfiParam : null;
 
-      const lastLocation = currentCfi ?? overrideLocation ?? config.location;
+      let lastLocation = currentCfi ?? overrideLocation ?? config.location;
+      // A feed's position can be in an article this device can't get. Then it
+      // opens at the page last read here; loaded again, it stays at its page.
+      const isHere = (cfi?: string) => !!cfi && bookDoc.resolveCFI?.(cfi)?.index !== -1;
+      if (lastLocation && isFeedBook(getBookData(bookKey)?.book ?? {}) && !isHere(lastLocation)) {
+        const own = [getBookProgress(bookKey)?.location, config.positionTime?.location];
+        lastLocation = own.find(isHere);
+      }
       if (lastLocation) {
         await view.init({ lastLocation });
       } else {
@@ -1510,6 +1549,7 @@ const FoliateViewer: React.FC<{
         setPreviewMode(bookKey, true);
       }
       setViewInited(bookKey, true);
+      releaseScreen();
       if (overrideLocation && searchParams?.get('highlight') === 'search') {
         const timer = await showTransientHighlight(
           view,
@@ -1707,6 +1747,14 @@ const FoliateViewer: React.FC<{
     footnotePopupShown,
   ]);
 
+  const getOpenDocs = () => {
+    const renderer = viewRef.current?.renderer;
+    if (!renderer) return [];
+    return bookDoc.rendition?.layout === 'pre-paginated'
+      ? getFixedLayoutDocs(renderer)
+      : renderer.getContents().map(({ doc }) => doc);
+  };
+
   useEffect(() => {
     if (viewRef.current && viewRef.current.renderer) {
       const renderer = viewRef.current.renderer;
@@ -1714,11 +1762,8 @@ const FoliateViewer: React.FC<{
       const pageSettings = getPageViewSettings(viewSettings);
       viewRef.current.renderer.setStyles?.(getStyles(viewSettings, undefined, getLoadedFonts()));
       const isFixedLayout = bookDoc.rendition?.layout === 'pre-paginated';
-      const docs = isFixedLayout
-        ? getFixedLayoutDocs(renderer)
-        : renderer.getContents().map(({ doc }) => doc);
       // A section still loading has no body yet; its load handler stamps it.
-      docs.forEach((doc) => {
+      getOpenDocs().forEach((doc) => {
         if (!doc.body) return;
         if (isFixedLayout) {
           applyFixedlayoutStyles(doc, pageSettings, undefined, bookData?.book?.format);
@@ -1747,6 +1792,7 @@ const FoliateViewer: React.FC<{
     viewSettings?.contrast,
     viewSettings?.hideScrollbar,
     viewSettings?.isEink,
+    viewSettings?.userStylesheet,
   ]);
 
   // A finger on the margins around the pages scrolls the book too.
@@ -1805,7 +1851,7 @@ const FoliateViewer: React.FC<{
       if (!doc) continue;
       whenSelectionClears(doc, () => {
         const latest = getViewSettings(bookKey);
-        if (latest) void refreshSectionGlosses(doc, latest, buildWordLensCtx(bookLang));
+        if (latest) void refreshSectionGlosses(doc, latest, buildWordLensCtx(latest, bookLang));
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1816,18 +1862,68 @@ const FoliateViewer: React.FC<{
     vocabularyMarksSignature,
   ]);
 
+  // A font picked in Settings, or named in the CSS there, has to reach the
+  // chapters that are already open.
   useEffect(() => {
-    const mountCustomFonts = async () => {
-      await loadCustomFonts(envConfig);
-      getLoadedFonts().forEach((font) => {
-        mountCustomFont(document, font);
-        const docs = viewRef.current?.renderer.getContents();
-        docs?.forEach(({ doc }) => mountCustomFont(doc, font));
-      });
-    };
-    if (settings.customFonts) {
-      mountCustomFonts();
-    }
+    if (!viewSettings) return;
+    mountAdditionalFonts(document, false, viewSettings);
+    if (bookDoc.rendition?.layout === 'pre-paginated') return;
+    const isCJK = isCJKLang(bookData?.book?.primaryLanguage);
+    viewRef.current?.renderer
+      .getContents()
+      .forEach(({ doc }) => mountAdditionalFonts(doc, isCJK, viewSettings));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    viewSettings?.serifFont,
+    viewSettings?.sansSerifFont,
+    viewSettings?.defaultCJKFont,
+    viewSettings?.fallbackFonts,
+    viewSettings?.userStylesheet,
+    viewSettings?.userUIStylesheet,
+  ]);
+
+  useEffect(() => {
+    if (!appService || !viewSettings) return;
+    const { serifFont, sansSerifFont, monospaceFont, defaultCJKFont } = viewSettings;
+    const { fallbackFonts = [] } = viewSettings;
+    void Promise.all([
+      loadFolderFonts(appService, [
+        serifFont,
+        sansSerifFont,
+        monospaceFont,
+        defaultCJKFont,
+        ...fallbackFonts,
+      ]),
+      loadUsedFonts(envConfig, viewSettings, ...getOpenDocs()),
+    ]).then(() => {
+      const openBooks = Object.values(useReaderStore.getState().viewStates);
+      letGoOfUnusedFonts(...openBooks.map((book) => book.viewSettings));
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    appService,
+    fonts,
+    folderFonts,
+    viewSettings?.serifFont,
+    viewSettings?.sansSerifFont,
+    viewSettings?.monospaceFont,
+    viewSettings?.defaultCJKFont,
+    viewSettings?.fallbackFonts,
+    viewSettings?.userStylesheet,
+    viewSettings?.userUIStylesheet,
+  ]);
+
+  // They are read after the open chapters have loaded. Mounted there, they
+  // stay when a change in Settings sets the book's styles again.
+  const loadedFonts = getLoadedFonts();
+  const loadedFontUrls = loadedFonts.map((font) => font.blobUrl).join();
+  useEffect(() => {
+    for (const doc of [document, ...getOpenDocs()]) mountCustomFonts(doc, loadedFonts);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedFontUrls]);
+
+  useEffect(() => {
+    if (settings.customFonts) void loadCustomFonts(envConfig);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.customFonts, envConfig]);
 
@@ -1968,6 +2064,17 @@ const FoliateViewer: React.FC<{
     viewSettings?.showCurrentBatteryStatus,
   ]);
 
+  // Page Margin can be set for all open books from the settings of one. Apart
+  // from the effect above, where each attribute lays the page out again.
+  useEffect(() => {
+    const renderer = viewRef.current?.renderer;
+    const gap = `${viewSettings?.gapPercent}%`;
+    if (!renderer || !viewSettings || renderer.getAttribute('gap') === gap) return;
+    renderer.setAttribute('gap', gap);
+    if (viewSettings.scrolled) renderer.setAttribute('flow', 'scrolled');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewSettings?.gapPercent]);
+
   return (
     <>
       <ImageContextMenu bookKey={bookKey} />
@@ -1984,6 +2091,13 @@ const FoliateViewer: React.FC<{
           onClose={handleCloseImage}
           onPrevious={currentImageIndex > 0 ? handlePreviousImage : undefined}
           onNext={currentImageIndex < imageList.length - 1 ? handleNextImage : undefined}
+          onPin={
+            onPinImage &&
+            ((image) => {
+              onPinImage(image);
+              handleCloseImage();
+            })
+          }
         />
       )}
       {selectedTableHtml && (

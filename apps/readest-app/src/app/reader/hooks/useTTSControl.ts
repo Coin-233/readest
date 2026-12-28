@@ -22,6 +22,7 @@ import { loadOverlayRecording } from '@/services/audiobookshelf/overlayRecording
 import { getTTSTargetLang } from '@/services/translators/utils';
 import { DEFAULT_PARAGRAPH_GAP_SEC, TTSLoopState } from '@/services/tts/TTSController';
 import { scaleGapForRate } from '@/services/tts/gap';
+import { MEDIA_OVERLAY_VOICE_ID } from '@/services/tts/mediaOverlay';
 import { eventDispatcher } from '@/utils/event';
 import { MEDIA_HIGHLIGHT_KEY } from '@/utils/shortcutKeys';
 import { genSSMLRaw, parseSSMLLang } from '@/utils/ssml';
@@ -52,6 +53,11 @@ import {
   placesScrolledFollow,
   showsPagesAround,
 } from '../utils/followRange';
+import {
+  getNarrationProblemMessage,
+  isLastingNarrationProblem,
+  isPassingNarrationProblem,
+} from '../utils/narrationProblem';
 
 interface UseTTSControlProps {
   bookKey: string;
@@ -62,6 +68,10 @@ interface UseTTSControlProps {
 // one sentence is sounding. Fine enough that the turn is not noticeably late,
 // coarse enough to cost nothing next to the audio clock it reads.
 const PAGE_FOLLOW_INTERVAL_MS = 200;
+
+// The lasting narration problems told since the app started, by book, pairing
+// and problem: a reader who leaves the book as it is hears of one once.
+const toldNarrationProblems = new Set<string>();
 
 // A wheel tick's scroll starts within a frame or two, even under load.
 const WHEEL_SCROLL_MS = 300;
@@ -123,6 +133,12 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
   // initializing when the user turns read aloud off is cancelled (and never
   // blocks the next start).
   const startGenerationRef = useRef(0);
+  // Counts the voices picked, so that a slow narration retry gives way to one.
+  const voicePickRef = useRef(0);
+  // Whether the start under way is to wait for Play. The player shows before
+  // the voices are ready, and there is nothing yet for the controller to pause.
+  // null once it has the text, and without a start.
+  const pausedStartRef = useRef<boolean | null>(null);
   // Last broadcast playback state, so a follower engaging mid-session can be
   // replayed the current state on demand (see handleTTSSyncRequest).
   const playbackStateRef = useRef<'playing' | 'paused' | 'stopped'>('stopped');
@@ -229,9 +245,19 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     handleSetRate(detail.rate);
   };
 
+  const toggleStart = () => {
+    const wasPaused = pausedStartRef.current;
+    if (wasPaused === null) return false;
+    pausedStartRef.current = !wasPaused;
+    setIsPlaying(wasPaused);
+    setIsPaused(!wasPaused);
+    emitPlaybackState(wasPaused ? 'playing' : 'paused');
+    return true;
+  };
+
   const handleTTSTogglePlay = async (event: CustomEvent) => {
     const detail = event.detail as { bookKey: string } | undefined;
-    if (detail?.bookKey !== bookKey) return;
+    if (detail?.bookKey !== bookKey || toggleStart()) return;
     const ttsController = ttsControllerRef.current;
     if (!ttsController) return;
     if (ttsController.state === 'playing') {
@@ -413,6 +439,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
           bookKey,
           preprocessCallback: preprocessSSMLForTTS,
           onSectionChange: handleSectionChange,
+          getRoles: () => getViewSettings(bookKey)?.ttsRoles,
         });
         ttsMediaBridge.refreshPlaybackState(controller);
         const speakingLang = controller.getSpeakingLang();
@@ -452,6 +479,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
         bookKey,
         preprocessCallback: preprocessSSMLForTTS,
         onSectionChange: handleSectionChange,
+        getRoles: () => getViewSettings(bookKey)?.ttsRoles,
       })
       .catch((err) => console.warn('TTS view swap failed:', err));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -714,6 +742,8 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     // local optimistic taps. Transit 'stopped' (every paragraph advance) is
     // ignored; terminal stops arrive via explicit stop paths.
     const handleStateChange = (e: Event) => {
+      // Setting up a start passes through paused states nobody asked for.
+      if (pausedStartRef.current !== null) return;
       const { state } = (e as CustomEvent<{ state: string }>).detail;
       if (state === 'playing') {
         setIsPlaying(true);
@@ -1131,6 +1161,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       // Cancels a start still initializing, and lets the next one through.
       startGenerationRef.current++;
       isStartingTTSRef.current = false;
+      pausedStartRef.current = null;
       setTtsController(null);
       setIsPlaying(false);
       emitPlaybackState('stopped');
@@ -1154,6 +1185,39 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [appService],
   );
+
+  // The book's narration can't be used, and another voice has started (#9711).
+  const tellNarrationProblem = (
+    ttsController: TTSController,
+    playsAudiobook = ttsController.narrationActive,
+  ) => {
+    const problem = ttsController.narrationProblem;
+    if (!problem) return;
+    if (isLastingNarrationProblem(problem)) {
+      const { book, config } = getBookData(bookKey) ?? {};
+      const told = `${book?.hash}-${config?.audiobook?.createdAt}-${problem}`;
+      if (toldNarrationProblems.has(told)) return;
+      toldNarrationProblems.add(told);
+    }
+    const canRetry = isPassingNarrationProblem(problem) && !playsAudiobook;
+    eventDispatcher.dispatch('toast', {
+      type: 'warning',
+      message: getNarrationProblemMessage(_, problem, playsAudiobook),
+      ...(canRetry
+        ? { action: { label: _('Retry'), onClick: () => retryNarration(ttsController) } }
+        : {}),
+    });
+  };
+
+  const retryNarration = async (ttsController: TTSController) => {
+    const voicePick = voicePickRef.current;
+    const found = await ttsController.retryNarration();
+    // Stopped, the book closed, or another voice picked, meanwhile.
+    if (ttsControllerRef.current !== ttsController || !ttsController.isViewAttached) return;
+    if (voicePickRef.current !== voicePick) return;
+    if (found) handleSetVoice(MEDIA_OVERLAY_VOICE_ID, ttsController.ttsLang);
+    tellNarrationProblem(ttsController, found);
+  };
 
   // handleTTSSpeak / handleTTSStop (plain functions, registered once at mount via closure)
   const handleTTSSpeak = async (event: CustomEvent) => {
@@ -1237,6 +1301,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
         // starting. The catch handler rolls both back if the start fails.
         setShowIndicator(true);
         setIsPlaying(true);
+        pausedStartRef.current = false;
         const ttsController = new TTSController(
           appService,
           view,
@@ -1248,14 +1313,15 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
         ttsController.setSkipEmbeddedTranslation(viewSettings.hideEmbeddedTranslation ?? false);
         ttsController.setAutoDetectLang?.(viewSettings.ttsAutoDetectLang ?? true);
         ttsController.setCustomTTSServices(getEnabledCustomTTSServices);
+        ttsController.getRoles = () => getViewSettings(bookKey)?.ttsRoles;
         // The constructor takes the view directly (attachView, which also binds
         // this, only runs on the background-session reattach path), so set the
         // book key here or the per-book audio cache never gets a hash to open.
         ttsController.bookKey = bookKey;
         ttsController.pairedAudiobook = bookData.config?.audiobook;
         const { book } = bookData;
-        ttsController.loadOverlayRecording = () =>
-          loadOverlayRecording(appService, book, view.book, bookData.config?.audiobook);
+        ttsController.loadOverlayRecording = (askServer) =>
+          loadOverlayRecording(appService, book, view.book, bookData.config?.audiobook, askServer);
         ttsControllerRef.current = ttsController;
         setTtsController(ttsController);
         ttsSessionManager.claim(bookKey, ttsController, {
@@ -1346,8 +1412,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
             pdfLang ||
             parseSSMLLang(ssml, primaryLang, ttsController.getParseSSMLOptions?.()) ||
             'en';
-          setIsPlaying(true);
-          emitPlaybackState('playing');
+          if (!pausedStartRef.current) emitPlaybackState('playing');
           setTtsLang(lang);
           setDetectedLangs(ttsController.getDetectedLanguages?.() ?? []);
 
@@ -1358,11 +1423,23 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
           // Narrating a selection is an ordinary session started at that point,
           // so it must not be treated as a one-shot utterance that stops the
           // session the moment the first clip ends.
-          ttsController.speak(ssml, oneTime && !narrateSelection, () => handleStop(bookKey));
+          ttsController.speak(
+            ssml,
+            oneTime && !narrateSelection,
+            () => handleStop(bookKey),
+            () => {
+              if (startGenerationRef.current !== generation) return false;
+              const paused = !!pausedStartRef.current;
+              pausedStartRef.current = null;
+              return paused;
+            },
+          );
           ttsController.setTargetLang(getTTSTargetLang(getViewSettings(bookKey), bookData.book));
+          tellNarrationProblem(ttsController);
         } else {
           // Nothing to speak: roll back the optimistic playing state.
           setIsPlaying(false);
+          pausedStartRef.current = null;
         }
         setTtsClientsInitialized(true);
         syncClientCapabilities();
@@ -1375,6 +1452,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
         onRequestHidePanel?.();
         setShowIndicator(false);
         setIsPlaying(false);
+        pausedStartRef.current = null;
         eventDispatcher.dispatch('toast', {
           message: _('TTS not available for this page'),
           type: 'error',
@@ -1448,6 +1526,11 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     return (await ttsControllerRef.current?.getLyrics()) ?? null;
   }, []);
 
+  const handleListDialogue = useCallback(
+    async (section: number) => (await ttsControllerRef.current?.listDialogue(section)) ?? null,
+    [],
+  );
+
   const handleGetLyricActiveIndex = useCallback(() => {
     return ttsControllerRef.current?.getCurrentLyricIndex() ?? -1;
   }, []);
@@ -1493,7 +1576,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
   // Playback callbacks
   const handleTogglePlay = useCallback(async () => {
     const ttsController = ttsControllerRef.current;
-    if (!ttsController) return;
+    if (!ttsController || toggleStart()) return;
 
     if (isPlaying) {
       setIsPlaying(false);
@@ -1617,7 +1700,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
   // eslint-disable-next-line react-hooks/exhaustive-deps
   // `resume`: read on with the new voice even though reading is stopped (a
   // voice preview stopped it).
-  const handleSetVoice = useCallback(
+  const applyVoice = useCallback(
     throttle(async (voice: string, lang: string, resume?: boolean) => {
       const ttsController = ttsControllerRef.current;
       if (ttsController) {
@@ -1642,6 +1725,12 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     }, 3000),
     [],
   );
+
+  const handleSetVoice = (voice: string, lang: string, resume?: boolean) => {
+    // Counted now: the throttle may hold the change back for up to 3 s.
+    voicePickRef.current++;
+    applyVoice(voice, lang, resume);
+  };
 
   const handleGetVoices = async (
     lang: string,
@@ -1726,6 +1815,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     handleGetPlaybackInfo,
     handleSupportsPlaybackInfo,
     handleGetLyrics,
+    handleListDialogue,
     handleGetLyricActiveIndex,
     handleGetLyricPage,
     handlePlayFromLyric,

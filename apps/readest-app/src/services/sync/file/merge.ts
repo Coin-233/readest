@@ -1,9 +1,11 @@
 import { mergeTTSPacks } from '@/utils/ttsPacks';
+import { pickNewerTTSRoles } from '@/utils/ttsRoles';
 import { Book, BookConfig, BookNote } from '@/types/book';
 import { resolveReferencePageCount } from '@/utils/progress';
 import { pickNewerUserStylesheets } from '@/utils/userStylesheets';
 import { bookGroupDiffers, pickFresherGroup } from '@/utils/book';
 import { incomingNoteWins } from '@/utils/booknoteStamp';
+import { isFirstOpenPage } from '@/utils/positionTime';
 import { mergeInkNotes } from '@/services/handwriting/inkMerge';
 import { RemoteBookConfig } from './wire';
 
@@ -82,12 +84,14 @@ export const mergeBookConfig = (
   remote: RemoteBookConfig,
 ): { config: BookConfig; notes: BookNote[] } => {
   const remoteConfigUpdated = remote.config.updatedAt ?? remote.updatedAt;
+  // The page a book only opened at here gives way to any place read to.
+  const isUnread = !!remote.config.location && isFirstOpenPage(local);
   const localConfigUpdated = local.updatedAt ?? 0;
   const filteredRemote = Object.fromEntries(
     Object.entries(remote.config).filter(([, v]) => v !== null && v !== undefined),
   ) as Partial<BookConfig>;
   const merged: BookConfig =
-    remoteConfigUpdated >= localConfigUpdated
+    isUnread || remoteConfigUpdated >= localConfigUpdated
       ? ({ ...local, ...filteredRemote } as BookConfig)
       : ({ ...filteredRemote, ...local } as BookConfig);
   const notes = mergeNotes(local.booknotes ?? [], remote.booknotes ?? []);
@@ -126,6 +130,9 @@ export const mergeBookConfig = (
     local.viewSettings ?? {},
   );
   if (stylesheets) merged.viewSettings = { ...merged.viewSettings, ...stylesheets };
+  // Its Read Aloud characters, on theirs.
+  const ttsRoles = pickNewerTTSRoles(local.viewSettings?.ttsRoles, remote.ttsRoles);
+  if (ttsRoles) merged.viewSettings = { ...merged.viewSettings, ttsRoles };
   return { config: merged, notes };
 };
 

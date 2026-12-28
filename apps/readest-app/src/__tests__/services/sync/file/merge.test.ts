@@ -11,6 +11,7 @@ import {
 } from '@/services/sync/file/merge';
 import type { Book, BookConfig, BookNote } from '@/types/book';
 import type { RemoteBookConfig } from '@/services/sync/file/wire';
+import type { TTSRoles } from '@/services/tts/types';
 
 const note = (id: string, updatedAt: number, deletedAt?: number): BookNote =>
   ({
@@ -132,6 +133,40 @@ describe('mergeBookConfig (LWW scalars + CRDT notes)', () => {
     const { config, notes } = mergeBookConfig(local, r);
     expect(config.progress).toEqual([9, 10]);
     expect(notes.map((n) => n.id).sort()).toEqual(['l', 'r']);
+  });
+
+  describe('a page the book only opened at here', () => {
+    const location = 'epubcfi(/6/2!/4,/2,/6)';
+    const local = (at = location): BookConfig => ({
+      updatedAt: 200,
+      location: at,
+      progress: [1, 90],
+      positionTime: { location, at: 200, isFirst: true },
+    });
+    const remote = (place?: string) =>
+      envelope({ config: { updatedAt: 100, location: place, progress: [40, 90] } });
+    const elsewhere = 'epubcfi(/6/16!/4,/2,/8)';
+
+    test('gives way to an older place of another device', () => {
+      const { config } = mergeBookConfig(local(), remote(elsewhere));
+      expect(config).toMatchObject({ location: elsewhere, progress: [40, 90], updatedAt: 100 });
+    });
+
+    test('keeps a page count entered here since', () => {
+      const viewSettings = { referencePageCount: 400 };
+      const other = { ...remote(elsewhere), referencePageCount: 350 };
+      const { config } = mergeBookConfig({ ...local(), viewSettings }, other);
+      expect(config).toMatchObject({ location: elsewhere, viewSettings });
+    });
+
+    test('stays when the other device has no place', () => {
+      expect(mergeBookConfig(local(), remote()).config).toMatchObject(local());
+    });
+
+    test('is not a page turned to since', () => {
+      const turned = local('epubcfi(/6/2!/4,/8,/12)');
+      expect(mergeBookConfig(turned, remote(elsewhere)).config).toMatchObject(turned);
+    });
   });
 
   test('null/undefined remote scalars are dropped (never clobber local)', () => {
@@ -287,6 +322,42 @@ describe('mergeBookConfig book stylesheets (issue #8245)', () => {
     const { config } = mergeBookConfig(local, envelope({ config: { updatedAt: 100 } }));
     expect(config.viewSettings!.userStylesheet).toBe('p {}');
     expect(config.viewSettings).not.toHaveProperty('userStylesheetsUpdatedAt');
+  });
+});
+
+describe('mergeBookConfig characters of Read Aloud', () => {
+  const tom = { id: 't', name: 'Tom', aliases: [], voices: { en: 'guy' } };
+  const merged = (local: object | undefined, remote: object | undefined) =>
+    mergeBookConfig(
+      {
+        updatedAt: 500,
+        booknotes: [],
+        viewSettings: { defaultFontSize: 14, ...(local && { ttsRoles: local }) },
+      } as unknown as BookConfig,
+      envelope({ config: { updatedAt: 100 }, ...(remote && { ttsRoles: remote as TTSRoles }) }),
+    ).config.viewSettings!;
+
+  test('a device without any takes a peer’s, and keeps its own settings', () => {
+    const roles = { enabled: true, characters: [tom], updatedAt: 200 };
+    expect(merged(undefined, roles)).toEqual({ defaultFontSize: 14, ttsRoles: roles });
+    // Saved before they had a time.
+    const untimed = { enabled: true, characters: [tom] };
+    expect(merged(undefined, untimed).ttsRoles).toEqual(untimed);
+  });
+
+  test('the last change wins, removals and switching it off included', () => {
+    const roles = { enabled: true, characters: [tom], updatedAt: 200 };
+    const none = { enabled: false, characters: [], updatedAt: 300 };
+    expect(merged(roles, none).ttsRoles).toEqual(none);
+    // A device that was away doesn't bring them back.
+    expect(merged(none, roles).ttsRoles).toEqual(none);
+    expect(merged({ enabled: true, characters: [tom] }, none).ttsRoles).toEqual(none);
+  });
+
+  test('a peer that has none, or can’t say when, has no say', () => {
+    const roles = { enabled: true, characters: [tom], updatedAt: 200 };
+    expect(merged(roles, undefined).ttsRoles).toEqual(roles);
+    expect(merged(roles, { enabled: false, characters: [] }).ttsRoles).toEqual(roles);
   });
 });
 

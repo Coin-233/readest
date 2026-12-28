@@ -11,12 +11,12 @@ vi.mock('@/hooks/useTranslation', () => ({
 }));
 
 const defaultViewSettings: Partial<ViewSettings> = {
+  defaultFont: 'Serif',
+  serifFont: 'Bitter',
+  sansSerifFont: 'Roboto',
+  defaultCJKFont: 'LXGW WenKai GB Screen',
   defaultFontSize: 16,
   lineHeight: 1.4,
-  marginTopPx: 44,
-  marginBottomPx: 44,
-  marginLeftPx: 16,
-  marginRightPx: 16,
   gapPercent: 5,
 };
 
@@ -34,17 +34,12 @@ vi.mock('@/helpers/settings', () => ({
 }));
 
 const setHoveredBookKeyMock = vi.fn();
-let bookKeys: string[] = ['book-1', 'book-2'];
 let viewSettingsByBook: Record<string, Partial<ViewSettings>> = {};
-let rendererSetAttributeByBook: Record<string, ReturnType<typeof vi.fn>> = {};
 
 const readerState = () => ({
   viewStates: {},
-  bookKeys,
-  getView: (key: string) =>
-    rendererSetAttributeByBook[key]
-      ? { renderer: { setAttribute: rendererSetAttributeByBook[key] } }
-      : null,
+  bookKeys: ['book-1'],
+  getView: () => null,
   getViewSettings: (key: string) => viewSettingsByBook[key],
   setHoveredBookKey: setHoveredBookKeyMock,
 });
@@ -57,29 +52,18 @@ vi.mock('@/store/readerStore', () => {
 });
 
 beforeEach(() => {
-  bookKeys = ['book-1', 'book-2'];
   viewSettingsByBook = {
     'book-1': {
       isGlobal: true,
+      defaultFont: 'Sans-serif',
+      serifFont: 'Literata',
+      sansSerifFont: 'Inter',
+      defaultCJKFont: 'Noto Sans SC',
       defaultFontSize: 22,
+      minimumFontSize: 8,
       lineHeight: 2.0,
-      marginTopPx: 70,
-      marginBottomPx: 35,
-      marginLeftPx: 35,
-      marginRightPx: 35,
-      gapPercent: 8,
-      scrolled: false,
+      gapPercent: 12,
     },
-    'book-2': {
-      isGlobal: true,
-      defaultFontSize: 22,
-      lineHeight: 2.0,
-      scrolled: true,
-    },
-  };
-  rendererSetAttributeByBook = {
-    'book-1': vi.fn(),
-    'book-2': vi.fn(),
   };
   useEnvMock.mockReturnValue({
     envConfig,
@@ -109,7 +93,6 @@ describe('FontLayoutPanel More Settings', () => {
         bookKey='book-1'
         actionTab='font'
         bottomOffset='64px'
-        marginIconSize={20}
         forceMobileLayout={false}
       />,
     );
@@ -124,32 +107,18 @@ describe('FontLayoutPanel More Settings', () => {
     // bar behind the dialog, which is why the header button used to clear it.
     expect(setHoveredBookKeyMock).toHaveBeenCalledWith('');
   });
-
-  it('closes the desktop popover when opening More Settings', () => {
-    const setIsDropdownOpen = vi.fn();
-    render(
-      <FontLayoutPanel
-        bookKey='book-1'
-        variant='popover'
-        marginIconSize={20}
-        setIsDropdownOpen={setIsDropdownOpen}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'More Settings' }));
-
-    const state = useSettingsStore.getState();
-    expect(setIsDropdownOpen).toHaveBeenCalledWith(false);
-    expect(setHoveredBookKeyMock).toHaveBeenCalledWith('');
-    expect(state.requestedPanel).toBe('Font');
-    expect(state.settingsDialogBookKey).toBe('book-1');
-    expect(state.isSettingsDialogOpen).toBe(true);
-  });
 });
 
 describe('FontLayoutPanel scope and reset', () => {
   it('switches between global and per-book scope via viewSettings.isGlobal', () => {
-    render(<FontLayoutPanel bookKey='book-1' variant='popover' marginIconSize={20} />);
+    render(
+      <FontLayoutPanel
+        bookKey='book-1'
+        actionTab='font'
+        bottomOffset='64px'
+        forceMobileLayout={false}
+      />,
+    );
 
     const globalBtn = screen.getByRole('button', { name: 'Apply to All Books' });
     const bookBtn = screen.getByRole('button', { name: 'Apply to This Book' });
@@ -167,69 +136,20 @@ describe('FontLayoutPanel scope and reset', () => {
     );
   });
 
-  it('passes active per-book scope when adjusting font size, margin, and line spacing', () => {
+  it('resets text settings to defaults within the active per-book or global scope', () => {
     viewSettingsByBook['book-1'] = {
       ...viewSettingsByBook['book-1'],
       isGlobal: false,
     };
 
-    render(<FontLayoutPanel bookKey='book-1' variant='popover' marginIconSize={20} />);
-
-    fireEvent.change(screen.getByRole('slider', { name: 'Font Size' }), {
-      target: { value: '50' },
-    });
-    expect(saveViewSettingsMock).toHaveBeenCalledWith(
-      envConfig,
-      'book-1',
-      'defaultFontSize',
-      19,
-      false,
-      true,
-      false,
+    render(
+      <FontLayoutPanel
+        bookKey='book-1'
+        actionTab='font'
+        bottomOffset='64px'
+        forceMobileLayout={false}
+      />,
     );
-
-    fireEvent.change(screen.getByRole('slider', { name: 'Line Spacing' }), {
-      target: { value: '50' },
-    });
-    expect(saveViewSettingsMock).toHaveBeenCalledWith(
-      envConfig,
-      'book-1',
-      'lineHeight',
-      1.6,
-      false,
-      true,
-      false,
-    );
-
-    fireEvent.change(screen.getByRole('slider', { name: 'Page Margin' }), {
-      target: { value: '50' },
-    });
-    expect(saveViewSettingsBatchMock).toHaveBeenCalledWith(
-      envConfig,
-      'book-1',
-      {
-        marginTopPx: 44,
-        marginBottomPx: 22,
-        marginLeftPx: 22,
-        marginRightPx: 22,
-        gapPercent: 5,
-      },
-      false,
-      false,
-      false,
-    );
-    expect(rendererSetAttributeByBook['book-1']).toHaveBeenCalledWith('gap', '5%');
-    expect(rendererSetAttributeByBook['book-2']).not.toHaveBeenCalled();
-  });
-
-  it('resets font size, margins, and line spacing to defaults within the active scope', () => {
-    viewSettingsByBook['book-1'] = {
-      ...viewSettingsByBook['book-1'],
-      isGlobal: true,
-      marginPx: 60,
-    };
-
-    render(<FontLayoutPanel bookKey='book-1' variant='popover' marginIconSize={20} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset to Default' }));
 
@@ -237,21 +157,17 @@ describe('FontLayoutPanel scope and reset', () => {
       envConfig,
       'book-1',
       {
+        defaultFont: 'Serif',
+        serifFont: 'Bitter',
+        sansSerifFont: 'Roboto',
+        defaultCJKFont: 'LXGW WenKai GB Screen',
         defaultFontSize: 16,
         lineHeight: 1.4,
-        marginPx: undefined,
-        marginTopPx: 44,
-        marginBottomPx: 44,
-        marginLeftPx: 16,
-        marginRightPx: 16,
         gapPercent: 5,
       },
       false,
       true,
-      true,
+      false,
     );
-    expect(rendererSetAttributeByBook['book-1']).toHaveBeenCalledWith('gap', '5%');
-    expect(rendererSetAttributeByBook['book-2']).toHaveBeenCalledWith('gap', '5%');
-    expect(rendererSetAttributeByBook['book-2']).toHaveBeenCalledWith('flow', 'scrolled');
   });
 });

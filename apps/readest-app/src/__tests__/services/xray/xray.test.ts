@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   spoilerFree: true,
   targetLang: 'de',
   location: '',
+  goTo: vi.fn(),
   generateChatText: vi.fn(),
   bookData: {} as Record<string, unknown>,
   appService: {} as Record<string, unknown>,
@@ -55,6 +56,7 @@ vi.mock('@/store/readerStore', () => ({
         translateTargetLang: h.targetLang,
         xraySpoilerFree: h.spoilerFree,
       }),
+      getView: () => ({ goTo: h.goTo }),
     }),
   },
 }));
@@ -67,12 +69,16 @@ import { readPassages, type XRayPassage } from '@/services/xray/bookText';
 import { extractXRay, groundXRay } from '@/services/xray/extract';
 import { estimateTokens } from '@/services/xray/tokens';
 import { XRay } from '@/services/xray/snapshot';
-import { cfiOfMention, findMentions } from '@/services/xray/mentions';
+import { cfiOfMention, countMentions, findMentions } from '@/services/xray/mentions';
 import { __resetXRayStoreForTests } from '@/services/xray/store';
 import {
   clearBookXRay,
+  countBookMentions,
+  endQuoteVisit,
   getBookMentions,
   getBookXRay,
+  openMention,
+  openQuote,
   stopXRayUpdate,
   updateXRay,
   useXRayStore,
@@ -81,6 +87,7 @@ import type { XRayData } from '@/services/xray/types';
 import { type BookDoc, DocumentLoader } from '@/libs/document';
 import { useCustomDictionaryStore } from '@/store/customDictionaryStore';
 import { useCustomTranslatorStore } from '@/store/customTranslatorStore';
+import { eventDispatcher } from '@/utils/event';
 
 const BOOK = 'hash-1';
 const mergeXRay = (batches: XRayData[]) => {
@@ -159,6 +166,61 @@ describe('a book without text, such as a comic', () => {
   });
 });
 
+describe('counting mentions', () => {
+  it('reads on from the page, then back, until it has enough', async () => {
+    // About 130,000 characters each.
+    const names = ['Anna', 'Boris', 'Clara', 'Dmitri', 'Elena'];
+    const long = createBook(
+      1,
+      names.map((name) => `${name} left. `.padEnd(130_000, 'and so on ')),
+    );
+    const people = names.map((name) => [name]);
+    const readFrom = async (section: number) => {
+      long.parsed.length = 0;
+      return [await countMentions(long.bookDoc, pageAt(section), people), [...long.parsed]];
+    };
+    expect(await readFrom(1)).toEqual([
+      [0, 1, 1, 1, 0],
+      [1, 2, 3],
+    ]);
+    expect(await readFrom(4)).toEqual([
+      [0, 0, 1, 1, 1],
+      [4, 3, 2],
+    ]);
+  });
+
+  it('stops within a chapter that is longer than enough', async () => {
+    const whole = createBook(1, [`${'Anna left. '.padEnd(300_000, 'and so on ')} Boris stayed.`]);
+    await expect(countMentions(whole.bookDoc, pageAt(0), [['Anna'], ['Boris']])).resolves.toEqual([
+      1, 0,
+    ]);
+    // Where it stops, a part of a name is no name, and a whole one is.
+    const cut = (names: string) =>
+      countMentions(createBook(1, [`${'x '.repeat(149_999)}${names} left.`]).bookDoc, pageAt(0), [
+        ['Bo'],
+        ['Bor'],
+      ]);
+    await expect(cut('Boris')).resolves.toEqual([0, 0]);
+    await expect(cut('Bor')).resolves.toEqual([0, 0]);
+    await expect(cut('Bo')).resolves.toEqual([1, 0]);
+  });
+
+  it('counts by id, for the open book', async () => {
+    h.bookData['bookDoc'] = createBook(60).bookDoc;
+    h.location = pageAt(1);
+    const cast = [
+      { id: 'a', name: 'Anna', aliases: [] },
+      { id: 'b', name: 'Borya', aliases: ['Boris'] },
+      { id: 'c', name: 'Clara', aliases: [] },
+    ];
+    expect([...(await countBookMentions(BOOK, cast))]).toEqual([
+      ['a', 180],
+      ['b', 180],
+      ['c', 0],
+    ]);
+  });
+});
+
 describe('front matter', () => {
   it('is left out of passages and mentions', async () => {
     const pages = [
@@ -189,6 +251,9 @@ describe('front matter', () => {
     const { count, mentions } = await findMentions(bookDoc, pageAt(4, 5), ['Anna'], 5);
     expect(count).toBe(3);
     expect(mentions[0]!.text).toBe('About Anna');
+    await expect(
+      countMentions(bookDoc, pageAt(4, 5), [['Anna'], ['Bo', 'Boris'], ['Ivan']]),
+    ).resolves.toEqual([3, 1, 0]);
   });
 
   it('keeps a story that starts at the first section', async () => {
@@ -296,6 +361,20 @@ describe('groundXRay', () => {
     expect(data.entities.map(({ name }) => name)).toEqual(['Anna']);
     expect(data.entities[0]!.quotes).toEqual([{ text: 'Anna met Boris.', cfi: 'cfi-5' }]);
     expect(data.events).toEqual([]);
+  });
+
+  it('keeps the gender of a character, where the reply gives one', () => {
+    const { entities } = groundXRay(
+      {
+        entities: [
+          { ...entity('Anna', 'Anna met Boris.'), gender: 'female' },
+          { ...entity('Boris', 'Anna met Boris.'), gender: 'unknown' },
+          { ...entity('Clara', 'Clara left.'), type: 'location', gender: 'female' },
+        ],
+      },
+      passages,
+    );
+    expect(entities.map(({ gender }) => gender)).toEqual(['female', undefined, undefined]);
   });
 
   it('places a verbatim quote that the reply says is in another passage', () => {
@@ -698,6 +777,15 @@ describe('XRay', () => {
     expect(merged.find(' mrs.  petrovna')?.name).toBe('Anna');
   });
 
+  it('learns a gender from a later batch, and keeps the first', () => {
+    const anna = (gender?: 'female' | 'male') => {
+      const data = batch('Anna', [], 'a');
+      return { ...data, entities: data.entities.map((each) => ({ ...each, gender })) };
+    };
+    const merged = mergeXRay([anna(), anna('female'), anna('male'), anna()]);
+    expect(merged.entities.map(({ gender }) => gender)).toEqual(['female']);
+  });
+
   it('joins two names once the book says they are one, and not for a shared alias', () => {
     const merged = mergeXRay([
       batch('Mr. Darcy', ['the gentleman'], 'a'),
@@ -977,6 +1065,86 @@ describe('updateXRay', () => {
     h.generateChatText.mockClear();
     await updateXRay(BOOK);
     expect(h.generateChatText).not.toHaveBeenCalled();
+  });
+
+  describe('a jump to a quote', () => {
+    const names = async () => (await getBookXRay(BOOK))?.entities.map(({ name }) => name);
+    const readTo = async (section: number) => {
+      h.location = pageAt(section);
+      h.generateChatText.mockResolvedValueOnce(
+        reply(entity(`Name ${section}`, CHAPTERS[section - 1]!.trim())),
+      );
+      await updateXRay(BOOK);
+    };
+    beforeEach(() => h.goTo.mockReset());
+
+    it('is one the reader asked for: it closes the Notebook and offers Go Back', async () => {
+      const key = 'hash-asked';
+      h.location = pageAt(1);
+      const onNavigate = vi.fn();
+      eventDispatcher.on('navigate', onNavigate);
+      onTestFinished(() => eventDispatcher.off('navigate', onNavigate));
+
+      openQuote(key, 'cfi-quote');
+      expect(onNavigate.mock.calls.map(([event]) => event.detail)).toEqual([
+        { bookKey: key, cfi: 'cfi-quote' },
+      ]);
+      expect(h.goTo).toHaveBeenCalledWith('cfi-quote', { focus: true, step: 'xray' });
+
+      const [mention] = (await getBookMentions(key, ['Anna'], 2)).mentions;
+      await openMention(key, mention!);
+      expect(onNavigate).toHaveBeenCalledTimes(2);
+      expect(h.goTo).toHaveBeenLastCalledWith(expect.stringMatching(/^epubcfi/), {
+        focus: true,
+        step: 'xray',
+      });
+    });
+
+    it('keeps the X-Ray and the mentions the reader left, up to that page', async () => {
+      const key = 'hash-jump';
+      const xrayOf = async () => (await getBookXRay(key))?.entities.map(({ name }) => name);
+      const mentionsOf = async () => (await getBookMentions(key, ['Boris'], 2)).count;
+      await readTo(1);
+      await readTo(2);
+      const mentions = await mentionsOf();
+      expect(await xrayOf()).toEqual(['Name 1', 'Name 2']);
+
+      openQuote(key, pageAt(0));
+      h.location = pageAt(0);
+      expect(await xrayOf()).toEqual(['Name 1', 'Name 2']);
+      expect(await mentionsOf()).toBe(mentions);
+      // From there to another quote, and a page turn there.
+      openQuote(key, pageAt(1));
+      h.location = pageAt(1, 30);
+      expect(await xrayOf()).toEqual(['Name 1', 'Name 2']);
+      expect(await mentionsOf()).toBe(mentions);
+
+      // Another reader of the same book didn't jump: it stays spoiler-free.
+      h.location = pageAt(0);
+      expect(await names()).toBeUndefined();
+    });
+
+    it('shows nothing past the page it left', async () => {
+      const key = 'hash-ahead';
+      await readTo(1);
+      await readTo(2);
+      h.location = pageAt(1);
+      openQuote(key, pageAt(0));
+      h.location = pageAt(0);
+      expect((await getBookXRay(key))?.entities.map(({ name }) => name)).toEqual(['Name 1']);
+      // Back on that page by Go Back, a Go Forward finds it kept.
+      endQuoteVisit(key, pageAt(1));
+      expect((await getBookXRay(key))?.entities.map(({ name }) => name)).toEqual(['Name 1']);
+      // Read on past that page, the X-Ray goes with the reader again.
+      h.location = pageAt(2);
+      expect((await getBookXRay(key))?.entities.map(({ name }) => name)).toEqual([
+        'Name 1',
+        'Name 2',
+      ]);
+      endQuoteVisit(key, h.location);
+      h.location = pageAt(0);
+      expect(await getBookXRay(key)).toBeNull();
+    });
   });
 
   it('stays spoiler-free when the reader goes back, and never asks twice', async () => {

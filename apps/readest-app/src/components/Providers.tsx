@@ -6,6 +6,7 @@ import dynamic from 'next/dynamic';
 import { useEffect } from 'react';
 import { IconContext } from 'react-icons';
 import { AuthProvider } from '@/context/AuthContext';
+import { AppShellVisibleContext } from '@/context/AppShellContext';
 import { useEnv } from '@/context/EnvContext';
 import WindowResizeHandles from '@/components/WindowResizeHandles';
 import WindowOutline from '@/components/WindowOutline';
@@ -14,6 +15,7 @@ import { initSystemThemeListener, loadDataTheme } from '@/store/themeStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useCustomTextureStore } from '@/store/customTextureStore';
 import { useSafeAreaInsets } from '@/hooks/useSafeAreaInsets';
+import { useFontFolders } from '@/hooks/useFontFolders';
 import { useSettingsSync } from '@/hooks/useSettingsSync';
 import { useSystemSelectionMenu } from '@/hooks/useSystemSelectionMenu';
 import { useTrayMenuLabels } from '@/hooks/useTrayMenuLabels';
@@ -37,6 +39,9 @@ import { useAppLockStore } from '@/store/appLockStore';
 import { initSettingsSync } from '@/services/sync/replicaSettingsSync';
 
 const OnScreenKeyboard = dynamic(() => import('@/components/OnScreenKeyboard'), { ssr: false });
+const OPDSBackgroundRefresh = dynamic(() => import('@/components/OPDSBackgroundRefresh'), {
+  ssr: false,
+});
 const Providers = ({ children }: { children: React.ReactNode }) => {
   const { envConfig, appService } = useEnv();
   const { applyUILanguage } = useSettingsStore();
@@ -50,6 +55,7 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
   const iconSize = useDefaultIconSize();
   useSafeAreaInsets(); // Initialize safe area insets
   useSettingsSync(); // Adopt global settings broadcast by other windows (#4580)
+  useFontFolders(); // List the fonts of the shared folders (#7461)
   useSystemSelectionMenu(); // Let iOS copy selected app text (#8045)
   useTrayMenuLabels(); // Translate the Windows tray menu (#8727)
 
@@ -191,16 +197,19 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
                   aria-hidden={appShellHidden}
                   style={appShellHidden ? { display: 'none' } : undefined}
                 >
-                  {children}
-                  <CommandPalette />
-                  <AtmosphereOverlay />
-                  <PassphrasePrompt />
-                  <WindowResizeHandles />
+                  <AppShellVisibleContext.Provider value={!appShellHidden}>
+                    {children}
+                    <CommandPalette />
+                    <AtmosphereOverlay />
+                    <PassphrasePrompt />
+                    <WindowResizeHandles />
+                  </AppShellVisibleContext.Provider>
                 </div>
                 <AppLockDialog />
                 {showAppLockScreen && <AppLockScreen />}
                 <WindowOutline />
                 {!appService.hasKeyboard && <OnScreenKeyboard />}
+                {appService.isIOSApp && <OPDSBackgroundRefresh />}
               </CommandPaletteProvider>
             </DropdownProvider>
           </SyncProvider>

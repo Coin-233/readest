@@ -23,17 +23,20 @@ import {
   getSpreadColumnGap,
 } from '@/utils/insets';
 import { tauriSetWindowTitle } from '@/utils/window';
+import { eventDispatcher } from '@/utils/event';
 import { useContentInsets } from '../hooks/useContentInsets';
 import { useFirstPageShown } from '../hooks/useFirstPageShown';
 import { usePageOverflow } from '../hooks/usePageOverflow';
 import {
-  type BottomCornerRadii,
+  type CornerRadii,
   footerReservesBand,
   getCellCornerRadii,
   NO_CORNERS,
 } from '../utils/footerBand';
 import { isForcedMobileLayout } from '../utils/mobileLayout';
+import { cropKey } from '../utils/pdfCrop';
 import FoliateViewer from './FoliateViewer';
+import PinnedImage, { type PinnedImageData } from './PinnedImage';
 import SectionInfo from './SectionInfo';
 import HeaderBar from './HeaderBar';
 import FooterBar from './footerbar/FooterBar';
@@ -59,6 +62,7 @@ const Annotator = dynamic(() => import('./annotator/Annotator'), { ssr: false })
 const FootnotePopup = dynamic(() => import('./FootnotePopup'), { ssr: false });
 const HintInfo = dynamic(() => import('./HintInfo'), { ssr: false });
 const ReadingStatsTracker = dynamic(() => import('./ReadingStatsTracker'), { ssr: false });
+const PDFCropOverlay = dynamic(() => import('./PDFCropOverlay'), { ssr: false });
 
 interface BooksGridProps {
   bookKeys: string[];
@@ -110,8 +114,9 @@ interface BookCellProps {
   // Both of the cell's side edges are screen edges (a full-width cell).
   spansWidth: boolean;
   screenInsets: Insets;
-  // Rounded screen corners this cell's bottom edge meets.
-  cornerRadii: BottomCornerRadii;
+  // Rounded screen corners this cell's top and bottom edges meet.
+  topCornerRadii: CornerRadii;
+  bottomCornerRadii: CornerRadii;
   isTopLeft: boolean;
   appServiceHasRoundedWindow: boolean;
   isHoveredAnim: boolean;
@@ -129,7 +134,8 @@ const BookCellInner: React.FC<BookCellProps> = ({
   buttonInsets,
   spansWidth,
   screenInsets,
-  cornerRadii,
+  topCornerRadii,
+  bottomCornerRadii,
   isTopLeft,
   appServiceHasRoundedWindow,
   isHoveredAnim,
@@ -235,6 +241,18 @@ const BookCellInner: React.FC<BookCellProps> = ({
   // The page content (viewer + its header/footer chrome) that the pull-down
   // bookmark gesture slides as one block.
   const slideRef = useRef<HTMLDivElement | null>(null);
+  const [cropOpen, setCropOpen] = useState(false);
+  const closeCrop = useCallback(() => setCropOpen(false), []);
+  const [pinnedImage, setPinnedImage] = useState<PinnedImageData | null>(null);
+  const closePinnedImage = useCallback(() => setPinnedImage(null), []);
+
+  useEffect(() => {
+    const handleOpenCrop = (event: CustomEvent) => {
+      if (event.detail?.bookKey === bookKey) setCropOpen(true);
+    };
+    eventDispatcher.on('open-pdf-crop', handleOpenCrop);
+    return () => eventDispatcher.off('open-pdf-crop', handleOpenCrop);
+  }, [bookKey]);
 
   // Stable callback so HeaderBar doesn't see a new prop reference per
   // BooksGrid render.
@@ -308,13 +326,15 @@ const BookCellInner: React.FC<BookCellProps> = ({
             (viewSettings.trimComicMargins || viewSettings.trimPDFMargins
               ? `${viewerKey}-trim-${viewSettings.keepCoverSpread}`
               : viewerKey) +
-            (viewSettings.splitWidePages ? `-split-${!!viewSettings.webtoonMode}` : '')
+            (viewSettings.splitWidePages ? `-split-${!!viewSettings.webtoonMode}` : '') +
+            (cropKey(viewSettings.pdfCrop) ? `-crop-${cropKey(viewSettings.pdfCrop)}` : '')
           }
           bookKey={bookKey}
           bookDoc={bookDoc}
           config={config}
           gridInsets={gridInsets}
           contentInsets={contentInsets}
+          onPinImage={setPinnedImage}
         />
         {viewSettings.vertical && viewSettings.scrolled && (
           <>
@@ -362,6 +382,7 @@ const BookCellInner: React.FC<BookCellProps> = ({
             contentInsets={contentInsets}
             gridInsets={gridInsets}
             columnGap={columnGap}
+            cornerRadii={topCornerRadii}
             hidden={pageOverflowing}
           />
         )}
@@ -376,6 +397,7 @@ const BookCellInner: React.FC<BookCellProps> = ({
             contentInsets={contentInsets}
             gridInsets={gridInsets}
             columnGap={columnGap}
+            cornerRadii={topCornerRadii}
           />
         )}
         {viewSettings.readingRulerEnabled && viewState?.inited && (
@@ -399,11 +421,19 @@ const BookCellInner: React.FC<BookCellProps> = ({
             contentInsets={contentInsets}
             gridInsets={gridInsets}
             columnGap={columnGap}
-            cornerRadii={cornerRadii}
+            cornerRadii={bottomCornerRadii}
             hidden={pageOverflowing}
           />
         )}
       </div>
+      {pinnedImage && (
+        <PinnedImage
+          bookKey={bookKey}
+          image={pinnedImage}
+          gridInsets={gridInsets}
+          onClose={closePinnedImage}
+        />
+      )}
       {firstPageShown && (
         <>
           {/* After the page chrome so it can't paint over ink near the edges. */}
@@ -434,6 +464,14 @@ const BookCellInner: React.FC<BookCellProps> = ({
         overlayInsets={isIPhoneDuo ? chromeGridInsets : gridInsets}
       />
       {firstPageShown && <ReadingStatsTracker bookKey={bookKey} />}
+      {cropOpen && book.format === 'PDF' && (
+        <PDFCropOverlay
+          bookKey={bookKey}
+          bookDoc={bookDoc}
+          gridInsets={chromeGridInsets}
+          onClose={closeCrop}
+        />
+      )}
     </div>
   );
 };
@@ -615,11 +653,14 @@ const BooksGrid: React.FC<BooksGridProps> = ({ bookKeys, onCloseBook, onGoToLibr
   ]);
 
   // Memoized like perBookGridInsets so the React.memo'd cells keep stable props.
-  const perBookCornerRadii = useMemo<BottomCornerRadii[]>(
+  // Phones round all four corners alike; only the bottom radius is reported.
+  const perBookCornerRadii = useMemo(
     () =>
-      bookKeys.map((_bookKey, index) =>
-        getCellCornerRadii(index, bookKeys.length, aspectRatio, screenCornerRadius, uiRtl),
-      ),
+      bookKeys.map((_bookKey, index) => {
+        const radii = (edge: 'top' | 'bottom') =>
+          getCellCornerRadii(index, bookKeys.length, aspectRatio, screenCornerRadius, uiRtl, edge);
+        return { top: radii('top'), bottom: radii('bottom') };
+      }),
     [bookKeys, screenCornerRadius, aspectRatio, uiRtl],
   );
 
@@ -672,7 +713,8 @@ const BooksGrid: React.FC<BooksGridProps> = ({ bookKeys, onCloseBook, onGoToLibr
           buttonInsets={perBookButtonInsets[index]}
           spansWidth={cellSpansWidth(index, bookKeys.length, aspectRatio)}
           screenInsets={chromeScreenInsets ?? screenInsets}
-          cornerRadii={perBookCornerRadii[index] ?? NO_CORNERS}
+          topCornerRadii={perBookCornerRadii[index]?.top ?? NO_CORNERS}
+          bottomCornerRadii={perBookCornerRadii[index]?.bottom ?? NO_CORNERS}
           isTopLeft={cellIsTopLeft(index, bookKeys.length, aspectRatio, uiRtl)}
           appServiceHasRoundedWindow={appServiceHasRoundedWindow}
           isHoveredAnim={isHoveredAnim}

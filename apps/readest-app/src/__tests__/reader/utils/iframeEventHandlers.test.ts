@@ -112,6 +112,32 @@ describe('iframeEventHandlers click gestures', () => {
     expect(msg).toMatchObject({ windowX: 140, windowY: 130 });
   });
 
+  test('a single click tells where it was tapped, and where that point is once the page has moved', async () => {
+    const { handleClick, handleMousedown, handleMouseup } = await importHandlers();
+    let left = 40;
+    const view = {
+      frameElement: {
+        getBoundingClientRect: () => ({ left, top: 30, width: 200, height: 400 }),
+      },
+      innerWidth: 200,
+      innerHeight: 400,
+    } as unknown as Window;
+
+    // The page before it is still turning, and moves on by a page's width
+    // while the click waits for a double-click.
+    handleMousedown('book-1', mouseEvent({ view }));
+    handleMouseup('book-1', mouseEvent({ view }));
+    handleClick('book-1', { current: false }, false, false, mouseEvent({ view }));
+    left -= 200;
+    vi.advanceTimersByTime(260);
+
+    const msg = postSpy.mock.calls
+      .map((call: unknown[]) => call[0] as Record<string, unknown>)
+      .find((m: Record<string, unknown>) => m['type'] === 'iframe-single-click');
+    // The side to turn to goes by the tap; handwriting is hit where the page is now.
+    expect(msg).toMatchObject({ tappedX: 140, windowX: -60, windowY: 130 });
+  });
+
   test('a plain double-click posts iframe-double-click and not iframe-single-click', async () => {
     const { handleClick, handleMousedown, handleMouseup } = await importHandlers();
     const doubleClickDisabled = { current: false };
@@ -947,6 +973,23 @@ describe('iframeEventHandlers touch forwarding', () => {
     const wheel = { ctrlKey: true, deltaY: -10, clientX: 100, clientY: 80, view };
     handleWheel('book-1', { ...mouseEvent(), ...wheel } as unknown as WheelEvent);
     expect(postSpy.mock.lastCall?.[0]).toMatchObject({ windowX: 240, windowY: 130 });
+  });
+
+  test('a wheel message says when the event happened, the same way in every page', async () => {
+    const { handleWheel } = await importHandlers();
+    // Each page's document counts from when it was opened.
+    const at = (timeOrigin: number, timeStamp: number) => {
+      const view = { performance: { timeOrigin } };
+      handleWheel('book-1', {
+        ...mouseEvent(),
+        deltaY: 40,
+        view,
+        timeStamp,
+      } as unknown as WheelEvent);
+      return postSpy.mock.lastCall?.[0].eventTime;
+    };
+    expect(at(1000, 500)).toBe(1500);
+    expect(at(1400, 116)).toBe(1516);
   });
 
   test('a pinch keeps the browser from scrolling with the finger left of it', async () => {

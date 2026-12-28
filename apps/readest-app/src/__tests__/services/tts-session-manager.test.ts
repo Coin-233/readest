@@ -58,6 +58,7 @@ vi.mock('@/services/statistics/ttsStatsRecorder', () => ({
 
 import { TTSSessionManager, getBookHashFromKey } from '@/services/tts/TTSSessionManager';
 import type { TTSController } from '@/services/tts/TTSController';
+import { DAILY_QUOTA_EXCEEDED } from '@/services/tts/providers/types';
 import { eventDispatcher } from '@/utils/event';
 import i18n from '@/i18n/i18n';
 
@@ -78,9 +79,9 @@ class FakeController extends EventTarget {
     this.state = state;
     this.dispatchEvent(new CustomEvent('tts-state-change', { detail: { state } }));
   }
-  emitEnded(reason: string) {
+  emitEnded(reason: string, message?: string) {
     this.terminated = true;
-    this.dispatchEvent(new CustomEvent('tts-session-ended', { detail: { reason } }));
+    this.dispatchEvent(new CustomEvent('tts-session-ended', { detail: { reason, message } }));
   }
   emitMark(cfi: string, range?: Range) {
     this.dispatchEvent(new CustomEvent('tts-highlight-mark', { detail: { cfi, range } }));
@@ -444,6 +445,30 @@ describe('TTSSessionManager', () => {
     expect(statsMocks.instances[0]!.stop).toHaveBeenCalled();
   });
 
+  test('leaves the daily limit message up in the reader, which says more', async () => {
+    const dispatch = vi.spyOn(eventDispatcher, 'dispatch');
+    const toasts = () =>
+      dispatch.mock.calls
+        .filter(([event]) => event === 'toast')
+        .map(([, detail]) => (detail as { message: string }).message);
+    try {
+      claim();
+      controller.emitEnded('error', DAILY_QUOTA_EXCEEDED);
+      await flush();
+      expect(toasts()).toEqual([]);
+
+      // With the book closed there is no reader to show it.
+      const closed = new FakeController();
+      closed.isViewAttached = false;
+      claim('hashB-r1', closed);
+      closed.emitEnded('error', DAILY_QUOTA_EXCEEDED);
+      await flush();
+      expect(toasts()).toEqual(['Read aloud stopped: Alice']);
+    } finally {
+      dispatch.mockRestore();
+    }
+  });
+
   test("tells the listener in their language, not in the code's English", async () => {
     const t = vi.spyOn(i18n, 't').mockImplementation(((key: string) => `de: ${key}`) as never);
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
@@ -457,6 +482,10 @@ describe('TTSSessionManager', () => {
       manager.detach('hashB');
       other.emitEnded('error');
       await flush();
+      const inReader = new FakeController();
+      claim('hashC-r1', inReader);
+      inReader.emitEnded('error');
+      await flush();
       const messages = dispatch.mock.calls
         .filter(([event]) => event === 'toast')
         .map(([, detail]) => (detail as { message: string }).message.split(': ').slice(0, 2));
@@ -464,6 +493,7 @@ describe('TTSSessionManager', () => {
         ['de', 'Reading aloud continues in the background'],
         ['de', 'Stopped reading aloud'],
         ['de', 'Reading aloud continues in the background'],
+        ['de', 'Read aloud stopped'],
         ['de', 'Read aloud stopped'],
       ]);
     } finally {

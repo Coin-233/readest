@@ -117,6 +117,7 @@ class SetSystemUIVisibilityRequestArgs {
     var navigationBarVisible: Boolean? = false
     var darkMode: Boolean? = false
     var launchTheme: String? = null
+    var launchReady: Boolean? = false
 }
 
 @InvokeArg
@@ -316,6 +317,16 @@ interface KeyDownInterceptor {
     fun setKeyLearnMode(enabled: Boolean)
 }
 
+/**
+ * Implemented by MainActivity to keep the WebView transparent on e-ink while
+ * the native loading placeholder is active, then stop the placeholder once the
+ * first real route has painted.
+ */
+interface LaunchPlaceholderHost {
+    fun setLaunchBackgroundColor(color: Int)
+    fun onLaunchContentReady()
+}
+
 @TauriPlugin(
   permissions = [
     Permission(strings = [Manifest.permission.MANAGE_EXTERNAL_STORAGE], alias = "manageStorage"),
@@ -326,7 +337,8 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
     private var nativePaper: NativePaperTurn? = null
     private val implementation = NativeBridge()
     private var webViewRef: WebView? = null
-    // A recreated activity still has the intent that launched the app.
+    // A recreated activity still has the intent that launched the app, and one that
+    // arrives before load() is handled right away.
     private var launchIntentHandled = false
     private val billingManager by lazy {
         BillingManager(activity)
@@ -383,7 +395,7 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
     private fun hasConnectedGamepad(): Boolean {
         val inputManager = inputManager ?: return false
         return hasGamepadDevice(inputManager.inputDeviceIds) { deviceId ->
-            inputManager.getInputDevice(deviceId)?.sources
+            inputManager.getInputDevice(deviceId)?.let { it.name to it.sources }
         }
     }
 
@@ -504,6 +516,8 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
     }
 
     override fun onNewIntent(intent: Intent) {
+        // Before load(), the activity's intent is this one: don't handle it twice.
+        launchIntentHandled = true
         handleIntent(intent)
     }
 
@@ -939,14 +953,27 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
     @Command
     fun set_system_ui_visibility(invoke: Invoke) {
         val args = invoke.parseArgs(SetSystemUIVisibilityRequestArgs::class.java)
+        val host = activity as? LaunchPlaceholderHost
+        if (args.launchReady == true) {
+            host?.onLaunchContentReady()
+            val ret = JSObject()
+            ret.put("success", true)
+            invoke.resolve(ret)
+            return
+        }
         val visible = args.visible ?: false
         val showNavigationBar = args.navigationBarVisible == true && navigationButtonInsets() != Insets.NONE
-        var isDarkMode = args.darkMode ?: false
+        val isDarkMode = args.darkMode ?: false
         val ret = JSObject()
         try {
             args.launchTheme?.let { LaunchTheme.save(activity, it) }
             // Shows while a reloaded page has not painted yet.
-            webViewRef?.setBackgroundColor(LaunchTheme.color(isDarkMode))
+            val bgColor = LaunchTheme.color(isDarkMode)
+            if (host != null) {
+                host.setLaunchBackgroundColor(bgColor)
+            } else {
+                webViewRef?.setBackgroundColor(bgColor)
+            }
             val window = activity.window
             val decorView = window.decorView
             if (!visible) {

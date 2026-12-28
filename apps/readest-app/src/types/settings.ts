@@ -732,6 +732,12 @@ export interface SystemSettings {
   libraryBackgroundOpacity?: number;
   libraryBackgroundSize?: string;
   customFonts: CustomFont[];
+  /**
+   * Absolute paths of folders whose fonts are used where they are, without
+   * copying them into Readest. Device-local, and excluded from cloud settings
+   * backups via `BACKUP_SETTINGS_BLACKLIST`.
+   */
+  fontFolders?: string[];
   customTextures: CustomTexture[];
   customDictionaries: ImportedDictionary[];
   dictionarySettings: DictionarySettings;
@@ -756,6 +762,8 @@ export interface SystemSettings {
   metadataDescriptionCollapsed: boolean;
   metadataStatsCollapsed: boolean;
   lastSyncedAtBooks: number;
+  /** Books pulled up to lastSyncedAtBooks may not all be in the library yet. */
+  booksPullUnfinished?: boolean;
   lastSyncedAtConfigs: number;
   lastSyncedAtNotes: number;
 

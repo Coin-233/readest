@@ -45,7 +45,12 @@ const { readerState, bookDataState, themeState, rendererState } = vi.hoisted(() 
 });
 
 vi.mock('@/store/readerStore', () => ({
-  useReaderStore: (select: (s: typeof readerState) => unknown) => select(readerState),
+  useReaderStore: Object.assign(
+    (select: (s: typeof readerState) => unknown) => select(readerState),
+    {
+      getState: () => ({ viewStates: {} }),
+    },
+  ),
 }));
 vi.mock('@/store/bookDataStore', () => ({
   useBookDataStore: (select: (s: object) => unknown) =>
@@ -59,7 +64,13 @@ vi.mock('@/store/themeStore', () => ({
   useThemeStore: Object.assign(() => ({ ...themeState }), { getState: () => themeState }),
 }));
 vi.mock('@/store/customFontStore', () => ({
-  useCustomFontStore: () => ({ getLoadedFonts: () => [], getAvailableFonts: () => [] }),
+  useCustomFontStore: () => ({
+    getLoadedFonts: () => [],
+    loadUsedFonts: async () => {},
+    getAvailableFonts: () => [],
+    loadFolderFonts: async () => {},
+    letGoOfUnusedFonts: () => {},
+  }),
 }));
 vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({

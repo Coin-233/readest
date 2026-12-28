@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cdp } from 'vitest/browser';
+import { delayStops } from './delay-stops';
 
 import 'foliate-js/fixed-layout.js';
 
@@ -27,6 +28,7 @@ type Renderer = HTMLElement & {
 let renderer: Renderer;
 
 afterEach(() => {
+  vi.restoreAllMocks();
   renderer.destroy();
   renderer.remove();
 });
@@ -59,7 +61,8 @@ const mount = async (attributes: Record<string, string> = {}) => {
 const settle = async () => {
   let last = -1;
   for (let still = 0; still < 12; still++) {
-    if (renderer.scrollTop !== last) still = 0;
+    // A swipe is over once the browser no longer stops it at the pages.
+    if (renderer.scrollTop !== last || renderer.style.scrollSnapType) still = 0;
     last = renderer.scrollTop;
     await pause(30);
   }
@@ -87,17 +90,19 @@ const wheel = (deltaY: number) => {
   return event;
 };
 
+/** Where a point of the test's own frame is in the browser window. */
+const pointInWindow = (x: number, y: number) => {
+  for (let w: Window = window; w !== w.parent; w = w.parent) {
+    const rect = w.frameElement!.getBoundingClientRect();
+    const scale = rect.width / (w.frameElement as HTMLElement).offsetWidth || 1;
+    [x, y] = [rect.left + x * scale, rect.top + y * scale];
+  }
+  return { x, y };
+};
+
 /** Swipes up by `distance` px, or down by a negative one, lifting while moving. */
 const swipe = async (distance: number) => {
-  const point = (at: number) => {
-    let [x, y] = [WIDTH / 2, HEIGHT / 2 + distance / 2 - at];
-    for (let w: Window = window; w !== w.parent; w = w.parent) {
-      const rect = w.frameElement!.getBoundingClientRect();
-      const scale = rect.width / (w.frameElement as HTMLElement).offsetWidth || 1;
-      [x, y] = [rect.left + x * scale, rect.top + y * scale];
-    }
-    return { x, y };
-  };
+  const point = (at: number) => pointInWindow(WIDTH / 2, HEIGHT / 2 + distance / 2 - at);
   // Timed, so that a flick is one on a busy machine too.
   let timestamp = Date.now() / 1000;
   const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', at?: number) =>
@@ -161,16 +166,65 @@ describe('Fit Page in vertical scrolling', () => {
 
   it('turns one page for a wheel gesture, however long its momentum', async () => {
     await mount();
+    // Timed, so that it is one gesture on a busy machine too.
+    const start = performance.now();
+    const clock = vi.spyOn(performance, 'now');
     for (let i = 0; i < 12; i++) {
+      clock.mockReturnValue(start + i * 30);
       expect(wheel(80).defaultPrevented).toBe(true);
       await pause(30);
     }
+    clock.mockRestore();
     await settle();
     expect(shown()).toEqual(wholePage(1));
 
     wheel(-80);
     await settle();
     expect(shown()).toEqual(wholePage(0));
+  });
+
+  // A trackpad swipe speeds up, and its momentum dies down over a second or two.
+  it.each([1, 4])('turns a page for each of %i swipes, 500 ms apart', async (swipes) => {
+    await mount();
+    const clock = vi.spyOn(performance, 'now');
+    const start = performance.now();
+    for (let at = 0; at < swipes * 500 + 1500; at += 16) {
+      const swipe = Math.min(Math.floor(at / 500), swipes - 1);
+      const time = at - swipe * 500;
+      const speed =
+        time < 120 ? Math.sin(((time + 8) * Math.PI) / 256) : Math.exp((120 - time) / 325);
+      const deltaY = Math.round(40 * speed);
+      if (!deltaY) continue;
+      const event = new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'timeStamp', { value: start + at });
+      clock.mockReturnValue(start + at);
+      renderer.dispatchEvent(event);
+    }
+    clock.mockRestore();
+    await settle();
+    expect(shown()).toEqual(wholePage(swipes));
+  });
+
+  // Real wheel input: the browser holds events back while the page is busy, and
+  // merges them. It plays the gesture itself, since a test that sends the events
+  // is as busy as the page. 250 ms is a PDF page that takes a moment to draw.
+  it.each([250, 600])('turns one page for a wheel gesture while busy for %i ms', async (busy) => {
+    await mount();
+    renderer.addEventListener(
+      'scroll',
+      () => {
+        for (const end = performance.now() + busy; performance.now() < end; );
+      },
+      { once: true },
+    );
+    await cdp().send('Input.synthesizeScrollGesture', {
+      ...pointInWindow(WIDTH / 2, HEIGHT / 2),
+      yDistance: -1600,
+      speed: 1600,
+      gestureSourceType: 'mouse',
+    });
+    await settle();
+    expect(shown()).toEqual(wholePage(1));
   });
 
   it('does not trap a page zoomed taller than the view', async () => {
@@ -196,27 +250,35 @@ describe('Fit Page in vertical scrolling', () => {
   // 10% too tall, the finger lifts past the end of the page.
   // Eight swipes take over 8 s. Timed out, they would go on into the next test.
   it.each([
-    110, 200,
-  ])('swipes through a page at %i percent zoom before the next one', async (zoom) => {
-    await mount({ 'scale-factor': `${zoom}` });
-    const end = HEIGHT - (HEIGHT * zoom) / 100;
-    const read = [];
-    for (const distance of [300, 300, 300, 300, -300, -300, -300, -300]) {
-      await swipe(distance);
-      const { page, top } = shown()[0]!;
-      read.push([page, top]);
-    }
-    expect(read).toEqual([
-      [0, end],
-      [1, 0],
-      [1, end],
-      [2, 0],
-      [1, end],
-      [1, 0],
-      [0, end],
-      [0, 0],
-    ]);
-  }, 30000);
+    [110, 'on an idle machine'],
+    [200, 'on an idle machine'],
+    [110, 'on a busy one'],
+    [200, 'on a busy one'],
+  ])(
+    'swipes through a page at %i percent zoom before the next one %s',
+    async (zoom, machine) => {
+      await mount({ 'scale-factor': `${zoom}` });
+      if (machine === 'on a busy one') delayStops(renderer);
+      const end = HEIGHT - (HEIGHT * zoom) / 100;
+      const read = [];
+      for (const distance of [300, 300, 300, 300, -300, -300, -300, -300]) {
+        await swipe(distance);
+        const { page, top } = shown()[0]!;
+        read.push([page, top]);
+      }
+      expect(read).toEqual([
+        [0, end],
+        [1, 0],
+        [1, end],
+        [2, 0],
+        [1, end],
+        [1, 0],
+        [0, end],
+        [0, 0],
+      ]);
+    },
+    30000,
+  );
 
   // Chrome 124 rests a swipe up to 3 px off its stop.
   it('swipes on from a zoomed page that rests just off its end', async () => {
