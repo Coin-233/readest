@@ -46,89 +46,242 @@ const MAX_WEIGHTED_UNITS = 140;
 const MAX_ASCII_CHARS = 460;
 const ASCII_CHAR_WEIGHT = 150 / 500;
 
+export type TencentVoiceCategory =
+  | 'premium'
+  | 'supernatural2'
+  | 'supernatural'
+  | 'llm'
+  | 'standard';
+
+export const TENCENT_TTS_VOICE_CATEGORIES: { id: TencentVoiceCategory; labelKey: string }[] = [
+  { id: 'premium', labelKey: 'Premium Voices' },
+  { id: 'supernatural2', labelKey: 'Supernatural LLM 2.0' },
+  { id: 'supernatural', labelKey: 'Supernatural LLM' },
+  { id: 'llm', labelKey: 'LLM Voices' },
+  { id: 'standard', labelKey: 'Standard Voices' },
+];
+
 export interface TencentListedVoice {
   name: string;
+  displayName: string;
+  scene: string;
+  category: TencentVoiceCategory;
   label: string;
   lang: string;
   gender?: TTSVoice['gender'];
 }
 
-// Curated built-in Tencent Cloud TTS voices. Placed with 101001 first because
-// standard/premium voices are enabled by default on all Tencent Cloud accounts
-// (making the settings Test button work out of the box), followed by large-model
-// reading/conversational voices, English voices, and classic voices.
+const makeTencentVoice = (
+  name: string,
+  displayName: string,
+  scene: string,
+  category: TencentVoiceCategory,
+  lang: string,
+  gender: TTSVoice['gender'],
+): TencentListedVoice => ({
+  name,
+  displayName,
+  scene,
+  category,
+  label: `${displayName} (${scene} · ${name})`,
+  lang,
+  gender,
+});
+
+// Official Tencent Cloud TextToVoice (`2019-08-23`) voice catalog.
+// Placed with `101001` first because standard/premium voices are enabled by
+// default on all Tencent Cloud accounts (so the Settings Test button works
+// out of the box), followed by Supernatural LLM 2.0, Supernatural LLM, LLM,
+// and Standard voices.
 export const TENCENT_TTS_VOICES: TencentListedVoice[] = [
-  { name: '101001', label: '智瑜 (情感女声 · 101001)', lang: 'zh-CN', gender: 'female' },
-  { name: '101002', label: '智聆 (通用女声 · 101002)', lang: 'zh-CN', gender: 'female' },
-  { name: '101003', label: '智美 (客服女声 · 101003)', lang: 'zh-CN', gender: 'female' },
-  { name: '101004', label: '智云 (通用男声 · 101004)', lang: 'zh-CN', gender: 'male' },
-  { name: '101005', label: '智莉 (通用女声 · 101005)', lang: 'zh-CN', gender: 'female' },
-  {
-    name: '501000',
-    label: '智斌 (大模型阅读男声 · 501000)',
-    lang: MULTILINGUAL_LANG,
-    gender: 'male',
-  },
-  { name: '501002', label: '智菊 (大模型阅读女声 · 501002)', lang: 'zh-CN', gender: 'female' },
-  {
-    name: '501003',
-    label: '智宇 (大模型阅读男声 · 501003)',
-    lang: MULTILINGUAL_LANG,
-    gender: 'male',
-  },
-  { name: '501001', label: '智兰 (大模型资讯女声 · 501001)', lang: 'zh-CN', gender: 'female' },
-  {
-    name: '501004',
-    label: '月华 (大模型聊天女声 · 501004)',
-    lang: MULTILINGUAL_LANG,
-    gender: 'female',
-  },
-  {
-    name: '501005',
-    label: '飞镜 (大模型聊天男声 · 501005)',
-    lang: MULTILINGUAL_LANG,
-    gender: 'male',
-  },
-  {
-    name: '501006',
-    label: '千嶂 (大模型聊天男声 · 501006)',
-    lang: MULTILINGUAL_LANG,
-    gender: 'male',
-  },
-  {
-    name: '502001',
-    label: '智小柔 (超自然大模型女声 · 502001)',
-    lang: MULTILINGUAL_LANG,
-    gender: 'female',
-  },
-  {
-    name: '502003',
-    label: '智小敏 (超自然大模型女声 · 502003)',
-    lang: MULTILINGUAL_LANG,
-    gender: 'female',
-  },
-  {
-    name: '502005',
-    label: '智小解 (超自然大模型解说男声 · 502005)',
-    lang: MULTILINGUAL_LANG,
-    gender: 'male',
-  },
-  {
-    name: '502006',
-    label: '智小悟 (超自然大模型男声 · 502006)',
-    lang: MULTILINGUAL_LANG,
-    gender: 'male',
-  },
-  { name: '101050', label: 'WeJack (英文男声 · 101050)', lang: 'en-US', gender: 'male' },
-  { name: '101051', label: 'WeRose (英文女声 · 101051)', lang: 'en-US', gender: 'female' },
-  { name: '101015', label: '智萌 (男童声 · 101015)', lang: 'zh-CN', gender: 'male' },
-  { name: '101016', label: '智甜 (女童声 · 101016)', lang: 'zh-CN', gender: 'female' },
-  { name: '1001', label: '智瑜 (基础女声 · 1001)', lang: 'zh-CN', gender: 'female' },
-  { name: '1002', label: '智聆 (基础女声 · 1002)', lang: 'zh-CN', gender: 'female' },
-  { name: '1003', label: '智美 (基础女声 · 1003)', lang: 'zh-CN', gender: 'female' },
+  // 精品音色 (Premium Voices)
+  makeTencentVoice('101001', '智瑜', '情感女声', 'premium', 'zh-CN', 'female'),
+  makeTencentVoice('101002', '智聆', '通用女声', 'premium', 'zh-CN', 'female'),
+  makeTencentVoice('101003', '智美', '客服女声', 'premium', 'zh-CN', 'female'),
+  makeTencentVoice('101004', '智云', '通用男声', 'premium', 'zh-CN', 'male'),
+  makeTencentVoice('101005', '智莉', '通用女声', 'premium', 'zh-CN', 'female'),
+  makeTencentVoice('101011', '智燕', '新闻女声', 'premium', 'zh-CN', 'female'),
+  makeTencentVoice('101013', '智辉', '新闻男声', 'premium', 'zh-CN', 'male'),
+  makeTencentVoice('101015', '智萌', '男童声', 'premium', 'zh-CN', 'male'),
+  makeTencentVoice('101016', '智甜', '女童声', 'premium', 'zh-CN', 'female'),
+  makeTencentVoice('101019', '智彤', '粤语女声', 'premium', 'zh-CN', 'female'),
+  makeTencentVoice('101021', '智瑞', '新闻男声', 'premium', 'zh-CN', 'male'),
+  makeTencentVoice('101026', '智希', '通用女声', 'premium', 'zh-CN', 'female'),
+  makeTencentVoice('101027', '智梅', '通用女声', 'premium', 'zh-CN', 'female'),
+  makeTencentVoice('101030', '智柯', '通用男声', 'premium', 'zh-CN', 'male'),
+  makeTencentVoice('101040', '智川', '四川话女声', 'premium', 'zh-CN', 'female'),
+  makeTencentVoice('101050', 'WeJack', '英文男声', 'premium', 'en-US', 'male'),
+  makeTencentVoice('101051', 'WeRose', '英文女声', 'premium', 'en-US', 'female'),
+  makeTencentVoice('101054', '智友', '通用男声', 'premium', 'zh-CN', 'male'),
+  makeTencentVoice('101055', '智付', '通用女声', 'premium', 'zh-CN', 'female'),
+  makeTencentVoice('301037', '爱小静', '对话女声', 'premium', 'zh-CN', 'female'),
+
+  // 超自然大模型2.0音色 (Supernatural LLM 2.0)
+  makeTencentVoice('402000', '云晓芙', '聊天女声', 'supernatural2', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice(
+    '402001',
+    '云小团',
+    '温柔甜美女声',
+    'supernatural2',
+    MULTILINGUAL_LANG,
+    'female',
+  ),
+  makeTencentVoice('402002', '云大围', '磁性男声', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('403000', '云小朵', '特色女童声', 'supernatural2', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('403001', '云小和', '聊天女声', 'supernatural2', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('403002', '云小帅', '解说男声', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('403003', '云小天', '青春校园男声', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('403004', '云大川', '活力男老师', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('403005', '云雅琴', '沉稳女老师', 'supernatural2', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('403006', 'YunMia', '美音女助手', 'supernatural2', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('403007', 'YunLeo', '美音男助手', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('403008', '云小洋', '机灵男童', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('403009', '云嘉尔', '慵懒男声', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('403010', '云嘉和', '温和男声', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice(
+    '403011',
+    '云嘉瑜',
+    '情感解说女声',
+    'supernatural2',
+    MULTILINGUAL_LANG,
+    'female',
+  ),
+  makeTencentVoice('403012', '云嘉辉', '激情解说男声', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('403013', '云小璇', '活力女青年', 'supernatural2', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('403014', '云佳洁', '轻熟姐姐', 'supernatural2', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('403015', '云大渊', '宽厚男声', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('403016', '云小驰', '活力男声', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('403017', '云嘉言', '干练女声', 'supernatural2', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('403018', '云佳宁', '柔和女声', 'supernatural2', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('403019', '云小柚', '俏皮女声', 'supernatural2', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('403020', '云小灵', '活泼女声', 'supernatural2', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('403021', '云大岩', '稳重男声', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('403022', '云小舟', '朝气男童', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice(
+    '404000',
+    '云佳妍（广）',
+    '广粤亲和女声',
+    'supernatural2',
+    MULTILINGUAL_LANG,
+    'female',
+  ),
+  makeTencentVoice(
+    '404001',
+    '云阿仁（广）',
+    '广粤男声',
+    'supernatural2',
+    MULTILINGUAL_LANG,
+    'male',
+  ),
+  makeTencentVoice(
+    '404002',
+    '云佳妍（港）',
+    '港粤亲和女声',
+    'supernatural2',
+    MULTILINGUAL_LANG,
+    'female',
+  ),
+  makeTencentVoice('404003', '云阿锦', '川韵男声', 'supernatural2', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('404004', '云佳蓉', '川韵女声', 'supernatural2', MULTILINGUAL_LANG, 'female'),
+
+  // 超自然大模型音色 (Supernatural LLM)
+  makeTencentVoice('502001', '智小柔', '聊天女声', 'supernatural', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('502003', '智小敏', '聊天女声', 'supernatural', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('502004', '智小满', '营销女声', 'supernatural', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('502005', '智小解', '解说男声', 'supernatural', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('502006', '智小悟', '聊天男声', 'supernatural', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('502007', '智小虎', '聊天童声', 'supernatural', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('602003', '爱小悠', '聊天女声', 'supernatural', MULTILINGUAL_LANG, 'female'),
+
+  // 大模型音色 (LLM Voices)
+  makeTencentVoice('501000', '智斌', '阅读男声', 'llm', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('501001', '智兰', '资讯女声', 'llm', 'zh-CN', 'female'),
+  makeTencentVoice('501002', '智菊', '阅读女声', 'llm', 'zh-CN', 'female'),
+  makeTencentVoice('501003', '智宇', '阅读男声', 'llm', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('501004', '月华', '聊天女声', 'llm', MULTILINGUAL_LANG, 'female'),
+  makeTencentVoice('501005', '飞镜', '聊天男声', 'llm', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('501006', '千嶂', '聊天男声', 'llm', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('501007', '浅草', '聊天男声', 'llm', MULTILINGUAL_LANG, 'male'),
+  makeTencentVoice('501008', 'WeJames', '外语男声', 'llm', 'en-US', 'male'),
+  makeTencentVoice('501009', 'WeWinny', '外语女声', 'llm', 'en-US', 'female'),
+  makeTencentVoice('601000', '爱小溪', '聊天女声', 'llm', 'zh-CN', 'female'),
+  makeTencentVoice('601001', '爱小洛', '阅读女声', 'llm', 'zh-CN', 'female'),
+  makeTencentVoice('601002', '爱小辰', '聊天男声', 'llm', 'zh-CN', 'male'),
+  makeTencentVoice('601003', '爱小荷', '阅读女声', 'llm', 'zh-CN', 'female'),
+  makeTencentVoice('601004', '爱小树', '资讯男声', 'llm', 'zh-CN', 'male'),
+  makeTencentVoice('601005', '爱小静', '聊天女声', 'llm', 'zh-CN', 'female'),
+  makeTencentVoice('601006', '爱小耀', '阅读男声', 'llm', 'zh-CN', 'male'),
+  makeTencentVoice('601007', '爱小叶', '聊天女声', 'llm', 'zh-CN', 'female'),
+  makeTencentVoice('601008', '爱小豪', '聊天男声', 'llm', 'zh-CN', 'male'),
+  makeTencentVoice('601009', '爱小芊', '聊天女声', 'llm', 'zh-CN', 'female'),
+  makeTencentVoice('601010', '爱小娇', '聊天女声', 'llm', 'zh-CN', 'female'),
+  makeTencentVoice('601011', '爱小川', '聊天男声', 'llm', 'zh-CN', 'male'),
+  makeTencentVoice('601012', '爱小璟', '特色女声', 'llm', 'zh-CN', 'female'),
+  makeTencentVoice('601013', '爱小伊', '阅读女声', 'llm', 'zh-CN', 'female'),
+  makeTencentVoice('601014', '爱小简', '聊天男声', 'llm', 'zh-CN', 'male'),
+  makeTencentVoice('601015', '爱小童', '男童声', 'llm', 'zh-CN', 'male'),
+
+  // 基础音色 (Standard Voices)
+  makeTencentVoice('1001', '智瑜', '基础女声', 'standard', 'zh-CN', 'female'),
+  makeTencentVoice('1002', '智聆', '基础女声', 'standard', 'zh-CN', 'female'),
+  makeTencentVoice('1003', '智美', '基础女声', 'standard', 'zh-CN', 'female'),
 ];
 
 const BUILTIN_VOICE_BY_ID = new Map(TENCENT_TTS_VOICES.map((voice) => [voice.name, voice]));
+
+export const parseSelectedTencentVoiceIds = (voices?: string): Set<string> => {
+  const ids = new Set<string>();
+  const rawEntries = voices
+    ?.split(/[,，\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (!rawEntries?.length) return ids;
+  for (const entry of rawEntries) {
+    const match = entry.match(/^(\d+)(?:\s*[=:]\s*(.+))?$/);
+    if (match) ids.add(match[1]!);
+  }
+  return ids;
+};
+
+// Toggle a VoiceType ID inside the comma-separated `voices` string while
+// preserving any custom `id=label` entries or unknown VoiceType IDs.
+export const toggleTencentVoiceId = (voices: string | undefined, voiceId: string): string => {
+  const rawEntries = (voices ?? '')
+    .split(/[,，\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  let found = false;
+  const remaining: string[] = [];
+  for (const entry of rawEntries) {
+    const match = entry.match(/^(\d+)(?:\s*[=:]\s*(.+))?$/);
+    if (match && match[1] === voiceId) {
+      found = true;
+      continue;
+    }
+    remaining.push(entry);
+  }
+  if (!found) {
+    remaining.push(voiceId);
+  }
+  return remaining.join(', ');
+};
+
+export const addTencentVoiceIds = (voices: string | undefined, voiceIds: string[]): string => {
+  const rawEntries = (voices ?? '')
+    .split(/[,，\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const existing = parseSelectedTencentVoiceIds(voices);
+  const next = [...rawEntries];
+  for (const id of voiceIds) {
+    if (!existing.has(id)) {
+      existing.add(id);
+      next.push(id);
+    }
+  }
+  return next.join(', ');
+};
 
 export const isTencentCloudService = (service: Pick<CustomTTSService, 'baseUrl'>): boolean => {
   try {
@@ -190,6 +343,9 @@ export const parseTencentVoices = (voices?: string): TencentListedVoice[] => {
     } else {
       parsed.push({
         name: id,
+        displayName: customLabel || id,
+        scene: '',
+        category: 'standard',
         label: customLabel ? `${customLabel} (${id})` : id,
         lang: MULTILINGUAL_LANG,
       });

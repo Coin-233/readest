@@ -165,6 +165,31 @@ describe('CustomTTSServiceEditor', () => {
     );
   });
 
+  it('lets users filter and pick Tencent Cloud voices visually and syncs with the Voices input', () => {
+    render(<CustomTTSServiceEditor onBack={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Service Type'), { target: { value: 'tencent' } });
+
+    // Filter by category and search query
+    fireEvent.click(screen.getByRole('tab', { name: /Supernatural LLM 2\.0/ }));
+    fireEvent.change(screen.getByLabelText('Search voices'), { target: { value: '云晓芙' } });
+
+    const voiceCheckbox = screen.getByRole('checkbox', { name: /云晓芙/ });
+    expect(voiceCheckbox.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(voiceCheckbox);
+    expect(voiceCheckbox.getAttribute('aria-checked')).toBe('true');
+    expect((screen.getByLabelText('Voices') as HTMLInputElement).value).toBe('402000');
+
+    // Selecting another voice appends its VoiceType ID
+    fireEvent.change(screen.getByLabelText('Search voices'), { target: { value: '402001' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /云小团/ }));
+    expect((screen.getByLabelText('Voices') as HTMLInputElement).value).toBe('402000, 402001');
+
+    // Clearing selection resets back to empty (all built-in voices)
+    fireEvent.click(screen.getByRole('button', { name: 'Clear Selection' }));
+    expect((screen.getByLabelText('Voices') as HTMLInputElement).value).toBe('');
+  });
+
   it('switches to Alibaba Cloud DashScope fields and hides Format for Qwen-TTS', async () => {
     render(<CustomTTSServiceEditor onBack={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('Service Type'), {

@@ -10,13 +10,16 @@ import {
   OpenAICompatibleSpeechProvider,
 } from '@/services/tts/providers/openaiCompatible';
 import {
+  addTencentVoiceIds,
   formatTencentCredentials,
   isTencentCloudService,
+  parseSelectedTencentVoiceIds,
   parseTencentCredentials,
   resetTencentSubtitleCache,
   signTencentCloudRequest,
   splitTencentText,
   TENCENT_TTS_VOICES,
+  toggleTencentVoiceId,
 } from '@/services/tts/providers/tencentCloud';
 import {
   SpeechSynthesisFatalError,
@@ -174,7 +177,9 @@ describe('Tencent Cloud TTS provider', () => {
     });
     expect(fetchMock).not.toHaveBeenCalled();
 
-    services = [tencentService({ voices: '101001, 501000=智斌阅读, 402000:云晓芙' })];
+    services = [
+      tencentService({ voices: '101001, 501000=智斌阅读, 402000:云晓芙, 999999:自克隆' }),
+    ];
     const custom = await provider.getAllVoices();
     expect(custom).toEqual([
       expect.objectContaining({
@@ -191,10 +196,39 @@ describe('Tencent Cloud TTS provider', () => {
       }),
       expect.objectContaining({
         id: 'tc1:402000',
-        name: '云晓芙 (402000)',
+        name: '云晓芙',
+        lang: 'mul',
+        gender: 'female',
+      }),
+      expect.objectContaining({
+        id: 'tc1:999999',
+        name: '自克隆 (999999)',
         lang: 'mul',
       }),
     ]);
+  });
+
+  it('toggles and batches Tencent voice selections while preserving custom labels', () => {
+    expect(Array.from(parseSelectedTencentVoiceIds('101001, 501000=我的智斌, 999999'))).toEqual([
+      '101001',
+      '501000',
+      '999999',
+    ]);
+    expect(toggleTencentVoiceId('', '402000')).toBe('402000');
+    expect(toggleTencentVoiceId('101001, 501000=我的智斌', '402000')).toBe(
+      '101001, 501000=我的智斌, 402000',
+    );
+    expect(toggleTencentVoiceId('101001, 501000=我的智斌, 402000', '501000')).toBe(
+      '101001, 402000',
+    );
+    expect(addTencentVoiceIds('101001, 501000=我的智斌', ['501000', '402000', '402001'])).toBe(
+      '101001, 501000=我的智斌, 402000, 402001',
+    );
+    // Ensure catalog has unique VoiceType IDs and covers Supernatural 2.0, LLM, and Premium voices
+    const uniqueIds = new Set(TENCENT_TTS_VOICES.map((v) => v.name));
+    expect(uniqueIds.size).toBe(TENCENT_TTS_VOICES.length);
+    expect(uniqueIds.has('402000')).toBe(true);
+    expect(uniqueIds.has('601000')).toBe(true);
   });
 
   it('synthesizes audio and converts Tencent subtitles into 100ns word boundaries', async () => {

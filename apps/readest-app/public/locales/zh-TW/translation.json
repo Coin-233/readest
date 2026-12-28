@@ -3296,5 +3296,19 @@
   "Right Edge": "右邊緣",
   "Unable to search {{dictionaries}}": "無法在 {{dictionaries}} 中查詢",
   "Advance One Page": "前進一頁（單頁）",
-  "Go Back One Page": "後退一頁（單頁）"
+  "Go Back One Page": "後退一頁（單頁）",
+  "Premium Voices": "精品音色",
+  "Supernatural LLM 2.0": "超自然大模型 2.0",
+  "Supernatural LLM": "超自然大模型",
+  "LLM Voices": "大模型音色",
+  "Standard Voices": "基礎音色",
+  "{{count}} voices selected": "已選 {{count}} 個音色",
+  "All {{count}} built-in voices enabled by default": "預設啟用全部 {{count}} 個內建音色",
+  "Select Shown": "全選目前",
+  "Clear Selection": "清空選擇",
+  "Voice Category": "音色分類",
+  "Search voices": "搜尋音色",
+  "Search by name, style, or VoiceType ID...": "依名稱、風格或音色代號搜尋…",
+  "No matching voices": "沒有符合的音色",
+  "Enter SecretId and SecretKey to preview": "請先填寫 SecretId 與 SecretKey 後試聽"
 }

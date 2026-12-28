@@ -42,6 +42,7 @@ import {
   SettingsSwitchRow,
 } from './primitives';
 import SubPageHeader from './SubPageHeader';
+import TencentVoicePicker from './TencentVoicePicker';
 
 const BASE_URL_PRESETS = [
   'https://api.openai.com/v1',
@@ -483,6 +484,16 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
           </>
         )}
         <Field id='tts-voices' label={_('Voices')}>
+          {isTencent && (
+            <TencentVoicePicker
+              voices={draft.voices ?? ''}
+              onChange={(nextVoices) => update({ voices: nextVoices })}
+              canPreview={
+                !!tencentCreds.secretId && !!tencentCreds.secretKey && !!draft.baseUrl.trim()
+              }
+              serviceForPreview={{ ...cleaned(), id: 'preview', addedAt: 0, updatedAt: 0 }}
+            />
+          )}
           <input
             id='tts-voices'
             type='text'

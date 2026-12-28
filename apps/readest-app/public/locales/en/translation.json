@@ -173,5 +173,19 @@
   "Alibaba Cloud NLS": "Alibaba Cloud NLS (Intelligent Speech)",
   "Leave blank for built-in voices, or enter VoiceType IDs (e.g. 101001, 501000)": "Leave blank for built-in voices, or enter VoiceType IDs (e.g. 101001, 501000)",
   "{{count}} highlights deleted_one": "{{count}} highlight deleted",
-  "{{count}} highlights deleted_other": "{{count}} highlights deleted"
+  "{{count}} highlights deleted_other": "{{count}} highlights deleted",
+  "Premium Voices": "Premium Voices",
+  "Supernatural LLM 2.0": "Supernatural LLM 2.0",
+  "Supernatural LLM": "Supernatural LLM",
+  "LLM Voices": "LLM Voices",
+  "Standard Voices": "Standard Voices",
+  "{{count}} voices selected": "{{count}} voices selected",
+  "All {{count}} built-in voices enabled by default": "All {{count}} built-in voices enabled by default",
+  "Select Shown": "Select Shown",
+  "Clear Selection": "Clear Selection",
+  "Voice Category": "Voice Category",
+  "Search voices": "Search voices",
+  "Search by name, style, or VoiceType ID...": "Search by name, style, or VoiceType ID...",
+  "No matching voices": "No matching voices",
+  "Enter SecretId and SecretKey to preview": "Enter SecretId and SecretKey to preview"
 }
