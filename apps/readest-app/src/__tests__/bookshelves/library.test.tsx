@@ -14,6 +14,7 @@ import { HlcGenerator } from '@/libs/crdt';
 import {
   bookshelfSchema,
   createBookshelf,
+  createOPDSBookshelf,
   defaultBookshelves,
 } from '@/services/bookshelves/definitions';
 import { applyBookshelfDraft, readBookshelves } from '@/services/bookshelves/state';
@@ -26,6 +27,10 @@ import type { BookshelfDrop } from '@/app/library/components/BookshelfDragDrop';
 import { md5Fingerprint } from '@/utils/md5';
 import { eventDispatcher } from '@/utils/event';
 import { Toast } from '@/components/Toast';
+import { useOPDSShelfStore } from '@/store/opdsShelfStore';
+import { useTransferStore } from '@/store/transferStore';
+import { transferManager } from '@/services/transferManager';
+import { getShelfEntryHash } from '@/services/opds/types';
 const mocks = vi.hoisted(() => ({
   params: new URLSearchParams(),
   env: {},
@@ -180,6 +185,7 @@ vi.mock('@/app/library/components/BookshelfStream', () => ({
           data-testid={s.definition.id}
           data-layout={s.definition.layout}
         >
+          {s.onViewAll && <button onClick={s.onViewAll}>View All</button>}
           {s.items.map((item) => (
             <div key={'hash' in item ? item.hash : item.id}>
               {renderItem(item, s.definition.layout === 'list' ? 'list' : 'grid', s.definition)}
@@ -257,6 +263,162 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+describe('a catalog list on the bookshelf (#8688)', () => {
+  const LIST = 'https://books.example/opds/new';
+  const shelf = createOPDSBookshelf('New arrivals', {
+    url: LIST,
+    title: 'New arrivals',
+    catalogId: 'cat',
+    catalogName: 'Books',
+  });
+  const show = (
+    overrides: Partial<React.ComponentProps<typeof Bookshelf>> = {},
+    login: object = {},
+    cover: object = {},
+  ) => {
+    configure([
+      ...defaultBookshelves({ ...DEFAULT_SYSTEM_SETTINGS, libraryRecentShelfEnabled: true }),
+      shelf,
+    ]);
+    const { settings } = useSettingsStore.getState();
+    useSettingsStore.setState({
+      settings: {
+        ...settings,
+        opdsCatalogs: [{ id: 'local', contentId: 'cat', name: 'Books', url: LIST, ...login }],
+      },
+    });
+    const entries = ['1', '2'].map((id) => ({
+      id: `urn:${id}`,
+      title: `Catalog ${id}`,
+      author: 'Ann Author',
+      pageUrl: `https://books.example/book/${id}`,
+      ...cover,
+    }));
+    useOPDSShelfStore.setState({ loaded: true, lists: { [shelf.id]: { checkedAt: 0, entries } } });
+    return render(<Bookshelf {...props} isSelectMode={false} {...overrides} />);
+  };
+  const opened = () =>
+    Object.fromEntries(new URL(mocks.router.push.mock.lastCall![0], LIST).searchParams);
+  beforeEach(() => mocks.router.push.mockClear());
+
+  it('opens the details of a book, and the whole list with View All', () => {
+    show();
+    const row = within(screen.getByTestId(shelf.id));
+    const tile = row.getByRole('button', { name: 'Catalog 2' });
+    fireEvent.click(tile.querySelector('.bookitem-main')!);
+    expect(opened()['entry']).toBe('urn:2');
+    mocks.router.push.mockClear();
+    fireEvent.keyDown(tile, { key: 'Enter' });
+    expect(opened()).toEqual({
+      url: 'https://books.example/book/2',
+      id: 'local',
+      from: 'bookshelf',
+      entry: 'urn:2',
+    });
+    fireEvent.click(row.getByRole('button', { name: 'View All' }));
+    expect(opened()).toEqual({ url: LIST, id: 'local', from: 'bookshelf' });
+  });
+
+  describe('the badge of a book', () => {
+    const item = {
+      entryId: 'urn:2',
+      title: 'Catalog 2',
+      acquisitionHref: '/2.epub',
+      mimeType: 'application/epub+zip',
+      baseURL: LIST,
+    };
+    const badge = () =>
+      within(screen.getByRole('button', { name: 'Catalog 2' })).getByTitle('Only in the cloud');
+    const queue = vi.spyOn(transferManager, 'queueDownload');
+    beforeEach(() => queue.mockReset().mockReturnValue('transfer'));
+    afterEach(() => useTransferStore.setState({ transfers: {} }));
+
+    it('queues the download without a Readest account, and stays on the bookshelf', () => {
+      show({}, {}, { item });
+      fireEvent.click(badge());
+      expect(queue.mock.calls.map(([book]) => book.hash)).toEqual([
+        getShelfEntryHash({ id: 'urn:2', pageUrl: 'https://books.example/book/2' }),
+      ]);
+      fireEvent.keyDown(badge(), { key: 'Enter' });
+      expect(mocks.router.push).not.toHaveBeenCalled();
+    });
+
+    it('opens the details when the catalog has no file to download right away', () => {
+      show();
+      fireEvent.click(badge());
+      expect(queue).not.toHaveBeenCalled();
+      expect(opened()['entry']).toBe('urn:2');
+    });
+
+    it('makes way for the progress of the download', () => {
+      show({}, {}, { item });
+      act(() => {
+        const { addTransfer, setTransferStatus, updateTransferProgress } =
+          useTransferStore.getState();
+        const id = addTransfer(
+          getShelfEntryHash({ id: 'urn:2', pageUrl: 'https://books.example/book/2' }),
+          'Catalog 2',
+          'download',
+        );
+        setTransferStatus(id, 'in_progress');
+        updateTransferProgress(id, 40, 4, 10, 1);
+      });
+      const tile = within(screen.getByRole('button', { name: 'Catalog 2' }));
+      expect(tile.getByRole('progressbar').textContent).toBe('40%');
+      expect(tile.queryByTitle('Only in the cloud')).toBeNull();
+    });
+  });
+
+  it('leaves its books out of selecting and of a search', () => {
+    show({ isSelectMode: true, isSelectAll: true });
+    expect(useLibraryStore.getState().getSelectedBooks().sort()).toEqual(
+      books.map((b) => b.hash).sort(),
+    );
+    expect(screen.getByRole('button', { name: 'Catalog 1' }).hasAttribute('inert')).toBe(true);
+    cleanup();
+    mocks.params = new URLSearchParams({ q: 'Catalog' });
+    show();
+    expect(screen.queryByRole('button', { name: 'Catalog 1' })).toBeNull();
+  });
+
+  it('marks the books that are still to download', () => {
+    show({ libraryBooks: [{ ...books[0]!, title: 'catalog 1' }] });
+    const badge = (name: string) =>
+      screen.getByRole('button', { name }).querySelector('[title="Only in the cloud"]');
+    expect(badge('Catalog 1')).toBeNull();
+    expect(badge('Catalog 2')).not.toBeNull();
+  });
+
+  // Standard Ebooks refuses a cover that is embedded in another site's page.
+  it('shows a downloaded copy of each cover, and lets go of it off the screen', async () => {
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    let loaded = 0;
+    mocks.appService = {
+      resolveFilePath: async () => '',
+      exists: async () => true,
+      getImageURL: async () => `blob:cover-${++loaded}`,
+    };
+    const { container, unmount } = show({}, {}, { coverUrl: 'https://books.example/1.jpg' });
+    await waitFor(() =>
+      expect(Array.from(container.querySelectorAll('img'), (img) => img.src).sort()).toEqual([
+        'blob:cover-1',
+        'blob:cover-2',
+      ]),
+    );
+    expect(revoke).not.toHaveBeenCalled();
+    unmount();
+    await waitFor(() =>
+      expect(revoke.mock.calls.flat().sort()).toEqual(['blob:cover-1', 'blob:cover-2']),
+    );
+    mocks.appService = null;
+    revoke.mockRestore();
+  });
+
+  it('shows in a library without books', () => {
+    show({ libraryBooks: [] });
+    expect(screen.getByRole('button', { name: 'Catalog 1' })).toBeTruthy();
+  });
 });
 describe('library bookshelf integration', () => {
   it.each([
@@ -691,7 +853,11 @@ describe('library bookshelf integration', () => {
     const originalSave = useSettingsStore.getState().saveSettings;
     useLibraryStore.setState({ updateBooks: vi.fn(async () => {}) });
     useSettingsStore.setState({
-      settings: { ...DEFAULT_SYSTEM_SETTINGS, libraryGroupBy: 'group' },
+      settings: {
+        ...DEFAULT_SYSTEM_SETTINGS,
+        libraryGroupBy: 'group',
+        autoImportFolders: ['/books/Fiction'],
+      },
       saveSettings: vi.fn(async () => {}),
     });
     try {
@@ -730,6 +896,10 @@ describe('library bookshelf integration', () => {
       expect(orders?.['group:History']).toEqual(['b:1', 'b:0']);
       expect(orders?.['group:Fiction/History'] ?? []).toEqual([]);
       expect(orders?.['group:Fiction']).toEqual([`g:${md5Fingerprint('History')}`]);
+      // A new book in the watched subfolder follows the group it was moved to (#9547).
+      expect(useSettingsStore.getState().settings.autoImportFolderGroups).toEqual({
+        '/books/Fiction': { 'Fiction/History': 'History' },
+      });
     } finally {
       useLibraryStore.setState({ updateBooks: originalUpdate });
       useSettingsStore.setState({ saveSettings: originalSave });

@@ -21,6 +21,9 @@ export interface SpeechSynthesisRequest {
   text: string;
   voice: string;
   pitch: number;
+  // The sentences a provider may send along with this one, itself among them.
+  // The answer is still this one's audio.
+  passage?: string[];
 }
 
 export interface SpeechSynthesisResult {
@@ -38,6 +41,15 @@ export class SpeechSynthesisPermanentError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = 'SpeechSynthesisPermanentError';
+  }
+}
+
+// The service refused or failed the request. That can be about this sentence or
+// about all of them (a voice it doesn't have, say): a run of them tells.
+export class SpeechSynthesisRefusedError extends SpeechSynthesisPermanentError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'SpeechSynthesisRefusedError';
   }
 }
 
@@ -110,6 +122,10 @@ export interface SpeechProvider {
   // (a user-edited model or style prompt): part of the cache key, so editing
   // them never replays audio made under the old settings.
   cacheScope?(req: SpeechSynthesisRequest): string;
+  // How a voice's service is asked for a paragraph at a time, if it is: 'timed'
+  // when the times of the words let each sentence have audio of its own (a
+  // request then names its passage), 'whole' when one recording holds it all.
+  paragraphRequests?(voiceId: string): 'timed' | 'whole' | undefined;
   // Release provider resources (network handles, cache databases) when the
   // owning client shuts down.
   shutdown?(): Promise<void>;
@@ -122,6 +138,9 @@ export interface SpeechProvider {
     signal: AbortSignal,
     options?: PrefetchOptions,
   ): void;
+  // This request, made in the background, is now listened to: a provider that
+  // makes requests wait takes it first.
+  expedite?(req: SpeechSynthesisRequest): void;
   // The cache already has this sentence (e.g. a synced pack arrived): a
   // prefetching provider settles it and stops synthesizing it.
   fulfill?(req: SpeechSynthesisRequest, result: SpeechSynthesisResult): void;

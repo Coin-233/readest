@@ -1,4 +1,4 @@
-import type { BookDoc } from '@/libs/document';
+import type { BookDoc, SectionItem } from '@/libs/document';
 import type { FoliateView, Renderer } from '@/types/view';
 import { getFixedLayoutDocs } from './fixedLayoutDocs';
 import { setPageSize, type Crop } from './pageMargins';
@@ -7,6 +7,7 @@ import { cropPDFPage, getPDFPage, setPDFBodySize } from './trimPDFMargins';
 
 type GoToTarget = Parameters<Renderer['goTo']>[0];
 type Halves = [Crop, Crop];
+type PDFSection = SectionItem & { load: () => Promise<{ data: string }> };
 
 // The wide pages of paged reading, which shows one half at a time.
 const pages = new WeakMap<Document, { index: number; halves: Halves; second: boolean }>();
@@ -110,6 +111,25 @@ export const splitWidePage = (
   }
 };
 
+/**
+ * Show a wide page of a PDF without another beside it, as a comic's wide page is, so
+ * that each turn has one half to go to. The renderer pairs pages again after they load.
+ */
+export const withWidePagesAlone = (book: BookDoc): BookDoc => ({
+  ...book,
+  // Only these are marked: the book also opens without its pages split.
+  sections: book.sections.map((section) =>
+    Object.assign(Object.create(section) as SectionItem, {
+      async load(this: SectionItem) {
+        const page = await (section as PDFSection).load();
+        const [, width, height] = page.data.match(/width=([\d.]+), height=([\d.]+)/) ?? [];
+        if (Number(width) > Number(height)) this.pageSpread = 'center';
+        return page;
+      },
+    }),
+  ),
+});
+
 /** Turn through both halves of a split page, and reopen the book on the half it was left on. */
 export const bindSplitPages = (view: FoliateView, hash: string) => {
   const { renderer } = view;
@@ -207,6 +227,8 @@ export const bindSplitPages = (view: FoliateView, hash: string) => {
   };
 
   renderer.addEventListener('relocate', (event) => {
+    // On the page after the last one, the book is still left on that one.
+    if (getPageTurnKey?.call(renderer) === 'end') return;
     const { scrolled, primaryIndex } = renderer;
     const { reason } = (event as CustomEvent).detail;
     if (previous < 0) second = saved === String(primaryIndex);

@@ -15,6 +15,7 @@ import { useNotebookStore } from '@/store/notebookStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useDeviceControlStore } from '@/store/deviceStore';
 import { useScreenWakeLock } from '@/hooks/useScreenWakeLock';
+import { useReaderIdle } from '@/app/reader/hooks/useReaderIdle';
 import { useScreenBrightness } from '@/app/reader/hooks/useScreenBrightness';
 import { useTransferManager } from '@/hooks/useTransferQueue';
 import { useKeepOffline } from '@/hooks/useKeepOffline';
@@ -72,7 +73,13 @@ const Reader: React.FC<{ ids?: string }> = ({ ids }) => {
     appThemeColor: 'base-100',
     themeScope: 'reader',
   });
-  useScreenWakeLock(settings.screenWakeLock, appService?.hasWindow, appService?.isIOSApp);
+  // Read Aloud and Speed Reading hold the lock themselves while they play.
+  const isIdle = useReaderIdle(settings.screenWakeLock);
+  useScreenWakeLock(
+    settings.screenWakeLock && !isIdle,
+    appService?.hasWindow,
+    appService?.isIOSApp,
+  );
   useScreenBrightness();
   useTransferManager(libraryLoaded, 5000);
   // Next to a reader window the library stays open, and does this.
@@ -105,7 +112,9 @@ const Reader: React.FC<{ ids?: string }> = ({ ids }) => {
   // Reads the panels as they are when Back is pressed.
   const handleKeyDown = (event: CustomEvent) => {
     if (event.detail.keyName !== 'Back') return false;
-    const { hoveredBookKey, setHoveredBookKey } = useReaderStore.getState();
+    const { hoveredBookKey, setHoveredBookKey, viewStates, setDrawingEnabled } =
+      useReaderStore.getState();
+    const drawing = Object.keys(viewStates).filter((key) => viewStates[key]!.drawingEnabled);
     const { isSideBarVisible, isSideBarPinned, setSideBarVisible } = useSidebarStore.getState();
     const { isNotebookVisible, isNotebookPinned, setNotebookVisible } = useNotebookStore.getState();
     if (hoveredBookKey) {
@@ -115,6 +124,8 @@ const Reader: React.FC<{ ids?: string }> = ({ ids }) => {
       setSideBarVisible(false);
     } else if (isNotebookVisible && !isNotebookPinned) {
       setNotebookVisible(false);
+    } else if (drawing.length) {
+      for (const key of drawing) setDrawingEnabled(key, false);
     } else if (appService?.isAndroidApp) {
       void eventDispatcher.dispatch('close-reader', { onClose: () => router.back() });
     } else {

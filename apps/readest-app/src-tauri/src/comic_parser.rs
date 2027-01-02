@@ -40,6 +40,7 @@ fn page_sizes(
 ) -> zip::result::ZipResult<HashMap<String, [usize; 2]>> {
     let mut zip = open_zip(file)?;
     let mut sizes = HashMap::new();
+    let mut head = Vec::new();
     for i in 0..zip.len() {
         // Encrypted entries fail here; they stay unmeasured.
         let Ok(entry) = zip.by_index(i) else {
@@ -51,23 +52,40 @@ fn page_sizes(
         let Ok(name) = entry.name().map(|name| name.into_owned()) else {
             continue;
         };
-        if let Some(size) = read_image_size(entry) {
+        let probe = match name.rsplit_once('.') {
+            _ if entry.size() <= HEAD_STEP => 0,
+            Some((_, ext)) if ext.eq_ignore_ascii_case("png") => 24,
+            Some((_, ext))
+                if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") =>
+            {
+                512
+            }
+            _ => 0,
+        };
+        if let Some(size) = read_image_size(entry, probe, &mut head) {
             sizes.insert(name, size);
         }
     }
     Ok(sizes)
 }
 
-fn read_image_size(reader: impl Read) -> Option<[usize; 2]> {
+fn read_image_size(reader: impl Read, probe: u64, head: &mut Vec<u8>) -> Option<[usize; 2]> {
     let mut reader = reader.take(HEAD_LIMIT);
-    let mut head = Vec::new();
+    head.clear();
+    // PNG dimensions end at byte 24. A JPEG with little metadata also fits
+    // in a short probe. Keep the bytes for larger headers and mislabeled files.
+    if probe > 0 {
+        reader.by_ref().take(probe).read_to_end(head).ok()?;
+        if head.starts_with(b"\x89PNG\r\n\x1a\n") || head.starts_with(b"\xff\xd8\xff") {
+            if let Ok(size) = imagesize::blob_size(head) {
+                return Some([size.width, size.height]);
+            }
+        }
+    }
     loop {
-        let read = reader
-            .by_ref()
-            .take(HEAD_STEP)
-            .read_to_end(&mut head)
-            .ok()?;
-        match imagesize::blob_size(&head) {
+        let step = HEAD_STEP - head.len() as u64 % HEAD_STEP;
+        let read = reader.by_ref().take(step).read_to_end(head).ok()?;
+        match imagesize::blob_size(head) {
             Ok(size) => return Some([size.width, size.height]),
             // The header runs past what has been read: read on, if there is more.
             Err(ImageError::IoError(_)) if read > 0 => continue,
@@ -142,6 +160,25 @@ mod tests {
     }
 
     #[test]
+    fn measures_short_headers_without_reading_a_full_step() {
+        for (name, mut page) in [
+            ("01.PNG", png(1200, 1829)),
+            ("02.JPG", jpeg(1200, 1829, 150)),
+        ] {
+            page.resize(4 * HEAD_STEP as usize, 0);
+            let zip = archive(&[(name, page, CompressionMethod::Stored)]);
+            let file = CountedFile {
+                data: Cursor::new(zip.get_ref()),
+                read: Default::default(),
+            };
+            let sizes = page_sizes(file.clone()).unwrap();
+            assert_eq!(sizes[name], [1200, 1829]);
+            let read = file.read.get() as u64;
+            assert!(read < HEAD_STEP, "read {read} bytes to measure {name}");
+        }
+    }
+
+    #[test]
     fn measures_each_image_from_its_header() {
         let zip = archive(&[
             ("01.png", png(1200, 1829), CompressionMethod::Stored),
@@ -151,6 +188,12 @@ mod tests {
                 jpeg(2200, 1673, 40_000),
                 CompressionMethod::Deflated,
             ),
+            // A JPEG named as a PNG.
+            (
+                "03.png",
+                jpeg(1500, 2100, 40_000),
+                CompressionMethod::Deflated,
+            ),
             (
                 "ComicInfo.xml",
                 b"<ComicInfo/>".to_vec(),
@@ -158,9 +201,10 @@ mod tests {
             ),
         ]);
         let sizes = page_sizes(zip).unwrap();
-        assert_eq!(sizes.len(), 2);
+        assert_eq!(sizes.len(), 3);
         assert_eq!(sizes["01.png"], [1200, 1829]);
         assert_eq!(sizes["02.jpg"], [2200, 1673]);
+        assert_eq!(sizes["03.png"], [1500, 2100]);
     }
 
     #[test]

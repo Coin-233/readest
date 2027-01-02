@@ -20,12 +20,15 @@ export type AheadMaskRect = AheadMaskPageBounds & {
   width: number;
   height: number;
   page?: AheadMaskPageBounds | null;
+  // Degrees clockwise, of the text on a turned PDF page.
+  turn?: number;
 };
 // An element with an opacity of its own, which fades all that is in it as one.
 type Fade = { opacity: string; parent?: Fade };
 type ColoredBox = AheadMaskPageBounds & { color: string; order: number; fade?: Fade };
 type BoxesNear = (cover: AheadMaskPageBounds) => ColoredBox[];
-type Side = 'top' | 'right' | 'bottom' | 'left';
+const SIDES = ['top', 'right', 'bottom', 'left'] as const;
+type Side = (typeof SIDES)[number];
 export type AheadMaskDrawOptions = {
   color?: string;
   // The color behind a rect, where the page is not one color.
@@ -34,6 +37,8 @@ export type AheadMaskDrawOptions = {
   getBoxes?: () => BoxesNear;
   // The sides where the next line (block) and the next glyph (inline) follow.
   grow?: { block: Side; inline: Side };
+  // Another cover starts where the range ends.
+  meetsNext?: boolean;
   opacity?: number;
   extraRects?: AheadMaskRect[];
   getExtraRects?: () => AheadMaskRect[];
@@ -70,15 +75,19 @@ export const drawAheadMask = (
   opts: AheadMaskDrawOptions = {},
 ): SVGElement => {
   const { color = '#ffffff', colorAt, getBoxes, opacity = 1 } = opts;
-  const { extraRects, getExtraRects, skipRangeRects, grow } = opts;
+  const { extraRects, getExtraRects, skipRangeRects, grow, meetsNext } = opts;
   const g = document.createElementNS(SVG_NS, 'g');
   g.setAttribute('fill', color);
   g.setAttribute('fill-opacity', String(opacity));
   // Soft edges would let a cover show around the box painted over it.
   if (getBoxes) g.setAttribute('shape-rendering', 'crispEdges');
+  // Custom Reader UI CSS can dim the unread text instead of hiding it:
+  // `:root { --overlayer-ahead-mask-opacity: 0.6 }` (#9994).
+  g.style.opacity = 'var(--overlayer-ahead-mask-opacity, 1)';
   g.style.pointerEvents = 'none';
   const extra = getExtraRects ? getExtraRects() : extraRects;
   const all = skipRangeRects ? (extra ?? []) : extra?.length ? [...rects, ...extra] : rects;
+  const end = meetsNext ? rects[rects.length - 1] : null;
   const vertical = grow?.block === 'left' || grow?.block === 'right';
   const boxesNear = getBoxes?.();
   const parts = new Map<ColoredBox, string>();
@@ -86,11 +95,14 @@ export const drawAheadMask = (
     // Glyph ink reaches past a text rect: descenders below it, an automatic
     // hyphen after it, antialiased edges around it. Grow the rect toward the
     // unread text that follows, and by a pixel elsewhere.
-    const line = vertical ? r.width : r.height;
+    const { turn = 0 } = r;
+    const line = vertical !== (turn % 180 === 90) ? r.width : r.height;
     const pad = { top: 1, right: 1, bottom: 1, left: 1 };
     if (grow) {
-      pad[grow.block] = Math.min(line * 0.3, 8);
-      pad[grow.inline] = Math.min(line * 0.5, 12);
+      const turned = (side: Side) => SIDES[(SIDES.indexOf(side) + turn / 90) % 4]!;
+      pad[turned(grow.block)] = Math.min(line * 0.3, 8);
+      // Short of the next letter where covers meet, or it is dimmed twice.
+      pad[turned(grow.inline)] = r === end ? line * 0.15 : Math.min(line * 0.5, 12);
     }
     const p = r.page;
     const x = Math.floor(p ? Math.max(r.left - pad.left, p.left) : r.left - pad.left);
@@ -553,6 +565,7 @@ const applyMask = (
     getExtraRects,
     skipRangeRects,
     grow,
+    meetsNext: key === AHEAD_MASK_HEAD_KEY,
   });
   return true;
 };

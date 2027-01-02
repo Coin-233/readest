@@ -453,9 +453,28 @@ Four Read Aloud backends behind one interface (`src/services/tts`):
   from `src/services/audiobook` and disable text highlighting when no phrase
   timing is available. See [read-along-narration.md](read-along-narration.md).
 
+Synthesized voices other than the system's share `BufferedTTSClient`, one
+`SpeechProvider` per engine (`tts/providers`). `NeuTTSProvider` is the one that
+runs on the device itself, in the desktop and phone apps:
+`src-tauri/src/neutts.rs` downloads the model and Neuphonic's prebuilt engine
+from the CDN (`scripts/build-neutts-packages.sh` packages them) and loads the
+engine at run time, only when its hash is the pinned one. On phones the engine
+can't be downloaded: `scripts/fetch-neutts-android.sh` and
+`scripts/fetch-neutts-ios.sh` check the hash of its package and put it into a
+build, and the app loads it from there without another check. A build without it,
+as for F-Droid, does not offer the voices.
+
+A custom service can be sent a paragraph per request instead of a sentence
+(`requestText`, `tts/passages.ts`), up to 1500 bytes. Fish Audio and ElevenLabs
+time the words they say, so the provider cuts the MP3 back into its sentences
+(`tts/mp3.ts`) and the cache, downloads, highlight and skips work by sentence as
+with any voice. A service that returns audio only gets text marked by paragraph
+(`paragraphMarks`), and all of them work by paragraph.
+
 `TTSCapabilities` (`wordBoundaries`, `mediaClock`, `gapControl`,
-`liveRateChange`, `continuousTimeline`, `textHighlight`) is how the controller
-and UI degrade per engine; gate on it rather than comparing client identities.
+`liveRateChange`, `continuousTimeline`, `textHighlight`, `paragraphMarks`) is
+how the controller and UI degrade per engine; gate on it rather than comparing
+client identities.
 
 Edge Read Aloud also supports persistent Offline Audio downloads. A durable,
 per-book queue (`ttsDownloadManager` + `ttsDownloadStore`) resumes when that

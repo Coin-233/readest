@@ -16,8 +16,8 @@ import {
   KeyCandidate,
 } from '@/utils/keybinding';
 import { getCachedEinkRefreshSupported, refreshEinkScreen } from '@/utils/bridge';
-import { getReadingRulerMoveDirection } from '../utils/readingRuler';
-import { isPageOverflowing } from '../utils/pageOverflow';
+import { getReadingRulerMoveDirection, mergeLineSpans } from '../utils/readingRuler';
+import { isPageOverflowing, panelRenderers } from '../utils/pageOverflow';
 import { isTurnTaken } from '../utils/readerTurn';
 import { isDragPastPanEdge } from '../utils/turnGestureArena';
 import { hasReaderControlsOverlay, subscribeReaderOverlays } from '../utils/readerOverlay';
@@ -57,7 +57,7 @@ const resolveTurnSide = (viewSettings: ViewSettings, forward: boolean): Paginati
 };
 
 const isPanningView = (view: FoliateView | null, viewSettings: ViewSettings | null | undefined) => {
-  if (!view || !viewSettings) return false;
+  if (!view || !viewSettings || panelRenderers.has(view.renderer)) return false;
   return (
     view.book.rendition?.layout === 'pre-paginated' &&
     (viewSettings.zoomLevel > 100 || viewSettings.zoomMode !== 'fit-page')
@@ -93,13 +93,15 @@ export const hasVerticalPanning = (
 // In scrolled mode, snap the page-scroll distance to whole lines so the new view
 // tiles cleanly: forward, the new view starts with the first line that wasn't
 // fully visible (so no already-shown line repeats and lines aren't cut at its start);
-// backward, the new view ends with the last such line. `distance` is a
-// positive scroll amount. Falls back to `distance` if the geometry is unavailable.
+// backward, the new view ends with the last such line. `overlapLines` whole lines
+// before that one are shown again. `distance` is a positive scroll amount. Falls
+// back to `distance` if the geometry is unavailable.
 const snapScrolledDistanceToLines = (
   view: FoliateView,
   distance: number,
   forward: boolean,
   vertical: boolean,
+  overlapLines: number,
 ): number => {
   try {
     const contents = view.renderer.getContents();
@@ -137,9 +139,25 @@ const snapScrolledDistanceToLines = (
       const pictures = Array.from(doc.querySelectorAll('img, svg'), (el) =>
         el.getBoundingClientRect(),
       );
+      // Ruby has a box of its own over or under its text: the two are one row. A `<ruby>`
+      // can go over several lines, where the box over a line is as near to the line before.
+      const rubies = Array.from(doc.querySelectorAll('ruby')).flatMap((ruby) => {
+        const boxes = (el: Element) => Array.from(el.getClientRects(), (r) => place(r, frame));
+        const texts = boxes(ruby);
+        const readings = Array.from(ruby.querySelectorAll('rt')).flatMap(boxes);
+        const isOver = readings.some((r) => r.start <= texts[0]!.start);
+        return readings.flatMap((r) => {
+          const text = isOver
+            ? texts.find((t) => t.start >= r.start)
+            : texts.filter((t) => t.start <= r.start).pop();
+          if (!text) return [];
+          return [{ ...r, start: Math.min(r.start, text.start), end: Math.max(r.end, text.end) }];
+        });
+      });
       return [...Array.from(range.getClientRects()), ...pictures]
         .filter((r) => r.width > 2 && r.height > 2)
-        .map((r) => place(r, frame));
+        .map((r) => place(r, frame))
+        .concat(rubies);
     });
     if (rects.length < 2) return distance;
     const thickness = (r: { start: number; end: number }) => r.end - r.start;
@@ -148,14 +166,13 @@ const snapScrolledDistanceToLines = (
     const maxLine = Math.min(thicknesses[Math.floor(thicknesses.length / 2)]! * 1.8, size / 2);
     const lines = rects.filter((r) => thickness(r) <= maxLine);
     // A thicker box is a row too where it holds no lines (a heading, a picture with or without text
-    // beside it). Only those at the edge matter.
-    const edge = forward ? size : 0;
+    // beside it).
     const blocks = rects.filter(
       (r) =>
         thickness(r) > maxLine &&
         thickness(r) < size / 2 &&
-        r.start < edge &&
-        r.end > edge &&
+        r.start < size &&
+        r.end > 0 &&
         !lines.some(
           (l) =>
             l.start > r.start - 1 && l.end < r.end + 1 && l.from > r.from - 1 && l.to < r.to + 1,
@@ -172,11 +189,20 @@ const snapScrolledDistanceToLines = (
     } else {
       // The furthest end of the rows not fully visible at the start -> the new view's end.
       const cut = rows.filter((r) => r.start < -1 && r.end > 0);
-      if (!cut.length) return distance;
-      snapped = size - Math.max(...cut.map((r) => r.end));
+      snapped = cut.length ? size - Math.max(...cut.map((r) => r.end)) : distance;
     }
     // Past one page would skip what lies between, such as the rest of a tall picture.
-    return Math.min(snapped, distance);
+    snapped = Math.min(snapped, distance);
+    if (!overlapLines) return snapped;
+    // Boxes of neighboring lines can touch, so a line is where its middle is. At least
+    // half a screen is new.
+    const whole = mergeLineSpans(rows);
+    const middle = (r: { start: number; end: number }) => (r.start + r.end) / 2;
+    const repeated = forward
+      ? whole.filter((r) => middle(r) < snapped && r.start >= size / 2).slice(-overlapLines)
+      : whole.filter((r) => middle(r) > size - snapped && r.end <= size / 2).slice(0, overlapLines);
+    if (!repeated.length) return snapped;
+    return forward ? repeated[0]!.start : size - repeated[repeated.length - 1]!.end;
   } catch {
     return distance;
   }
@@ -308,8 +334,8 @@ export const viewPagination = (
     // double-count and make consecutive views overlap.
     const { size } = renderer;
     const isFixedLayout = view.book.rendition?.layout === 'pre-paginated';
-    // Overlap is a fixed-layout (PDF) setting: reflowable turns snap to whole
-    // lines below, which already keeps the cut line on the next view.
+    // Fixed-layout books (PDF) overlap by pixels: reflowable turns snap to whole
+    // lines below, so theirs is a number of lines.
     const scrollingOverlap = isFixedLayout ? getScrollingOverlap(view, viewSettings) : 0;
     const distance = size - scrollingOverlap;
     switch (mode) {
@@ -326,7 +352,13 @@ export const viewPagination = (
         // Snap so the view's edge lands between lines.
         const snapped = isFixedLayout
           ? distance
-          : snapScrolledDistanceToLines(view, distance, forward, viewSettings.vertical);
+          : snapScrolledDistanceToLines(
+              view,
+              distance,
+              forward,
+              viewSettings.vertical,
+              viewSettings.overlapLines,
+            );
         // In scrolled mode 'pan' and 'page' both advance a full viewport (the
         // caller's panDistance is ignored here; short pans only exist on the
         // non-scrolled panning path below, which deliberately does not count).
@@ -706,8 +738,8 @@ export const usePagination = (
     const target = event.target as HTMLElement | null;
     if (
       target?.isContentEditable ||
-      /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? '') ||
-      (/^(A|BUTTON)$/.test(target?.tagName ?? '') && (event.key === 'Enter' || event.key === ' '))
+      /^(INPUT|TEXTAREA|SELECT)$/i.test(target?.tagName ?? '') ||
+      (/^(A|BUTTON)$/i.test(target?.tagName ?? '') && (event.key === 'Enter' || event.key === ' '))
     ) {
       return false;
     }

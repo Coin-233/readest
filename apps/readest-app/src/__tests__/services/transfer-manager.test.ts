@@ -297,7 +297,10 @@ describe('TransferManager', () => {
       expect(id1).toBe(id2);
     });
 
-    test('never uploads a BookOrbit book to Readest Cloud', async () => {
+    test.each([
+      { bookOrbitSource: 'bookorbit:ebook:1:2' },
+      { grimmorySource: 'grimmory:book:1' },
+    ])('never uploads a book of %o to Readest Cloud', async (source) => {
       const appService = makeAppService();
       await transferManager.initialize(
         appService as never,
@@ -312,7 +315,7 @@ describe('TransferManager', () => {
           title: 'T',
           author: 'A',
           language: 'en',
-          bookOrbitSource: 'bookorbit:ebook:1:2',
+          ...source,
         },
       });
       expect(transferManager.queueUpload(book)).toBeNull();
@@ -699,6 +702,28 @@ describe('TransferManager', () => {
 
   // ── Queue processing (integration-style) ─────────────────────────
   describe('queue processing', () => {
+    test('an upload that works clears the failed one saved in an earlier session', async () => {
+      const book = makeBook();
+      const failed = makeTransferItem({ status: 'failed', retryCount: 3, error: 'Upload failed' });
+      localStorage.setItem(
+        'readest_transfer_queue',
+        JSON.stringify({ transfers: { t1: failed }, isQueuePaused: false }),
+      );
+      await transferManager.initialize(
+        makeAppService() as never,
+        () => [book],
+        vi.fn().mockResolvedValue(undefined),
+        translationFn,
+      );
+      expect(useTransferStore.getState().getQueueStats().failed).toBe(1);
+
+      const id = transferManager.queueUpload(book)!;
+      await vi.advanceTimersByTimeAsync(500);
+
+      const saved = JSON.parse(localStorage.getItem('readest_transfer_queue')!);
+      expect(saved.transfers).toEqual({ [id]: expect.objectContaining({ status: 'completed' }) });
+    });
+
     describe('data flow', () => {
       const setup = async (appService: ReturnType<typeof makeAppService>, book: Book) => {
         localStorage.clear();

@@ -6,6 +6,7 @@ import {
   LiaCloudDownloadAltSolid,
   LiaHeadphonesSolid,
   LiaInfoCircleSolid,
+  LiaSyncAltSolid,
 } from 'react-icons/lia';
 
 import { Book } from '@/types/book';
@@ -19,7 +20,8 @@ import { LibraryCoverFitType, LibraryViewModeType } from '@/types/settings';
 import { navigateToLogin } from '@/utils/nav';
 import { isReadestCloudStorageActive } from '@/services/sync/cloudSyncProvider';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
-import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
+import { isServerSyncedBook } from '@/services/serverBooks';
+import { isShelfEntryHash } from '@/services/opds/types';
 import { isAbsEbook, isAudiobook } from '@/utils/audiobook';
 import { formatAuthors, formatDescription, formatSeries, printedNumber } from '@/utils/book';
 import { splitDuration } from '@/utils/time';
@@ -117,19 +119,26 @@ const BookItem: React.FC<BookItemProps> = ({
   // for an ABS book: it streams from the server and never has
   // uploadedAt/downloadedAt set, so without this check the action would render
   // forever and Upload would always fail.
-  const isCloudOnly = isBookOrbitSyncedBook(book) || !!book.uploadedAt;
+  const isCloudOnly = isServerSyncedBook(book) || !!book.uploadedAt;
+  const hasUpdate = !!book.downloadedAt && !!book.metadata?.bookOrbitUpdate;
   const hasCloudAction =
     !isTransferring &&
     !isFeedBook(book) &&
     !isAudiobook(book) &&
-    (isBookOrbitSyncedBook(book)
-      ? !book.downloadedAt
+    (isServerSyncedBook(book)
+      ? !book.downloadedAt || hasUpdate
       : (!book.uploadedAt && isReadestCloudStorageActive(settings)) ||
         (!!book.uploadedAt && !book.downloadedAt));
+  const cloudAction = hasUpdate
+    ? { label: _('Update Book'), state: _('Update Available'), Icon: LiaSyncAltSolid }
+    : isCloudOnly
+      ? { label: _('Download Book'), state: _('Only in the cloud'), Icon: LiaCloudDownloadAltSolid }
+      : { label: _('Upload Book'), state: _('Only on this device'), Icon: LiaCloudUploadAltSolid };
 
   const handleCloudAction = () => {
-    if (isBookOrbitSyncedBook(book)) {
-      if (!book.downloadedAt) handleBookDownload(book, { queued: false });
+    // Neither comes from Readest Cloud, which takes an account.
+    if (isServerSyncedBook(book) || isShelfEntryHash(book.hash)) {
+      handleBookDownload(book, { queued: false });
       return;
     }
     if (!user) {
@@ -252,18 +261,14 @@ const BookItem: React.FC<BookItemProps> = ({
               // cover to open the book. An Audiobookshelf ebook streams from its
               // server, so it is never only on this device.
               <button
-                aria-label={isCloudOnly ? _('Download Book') : _('Upload Book')}
-                title={isCloudOnly ? _('Only in the cloud') : _('Only on this device')}
+                aria-label={cloudAction.label}
+                title={cloudAction.state}
                 className='absolute bottom-0 end-0 flex size-11 max-w-1/2 items-end justify-end p-1 sm:hidden'
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={handleCloudAction}
               >
                 <span className='book-cloud-badge eink-bordered bg-base-100/90 text-base-content flex size-5 shrink-0 items-center justify-center rounded-full shadow-sm'>
-                  {isCloudOnly ? (
-                    <LiaCloudDownloadAltSolid className='size-3.5' />
-                  ) : (
-                    <LiaCloudUploadAltSolid className='size-3.5' />
-                  )}
+                  <cloudAction.Icon className='size-3.5' />
                 </span>
               </button>
             )}
@@ -403,10 +408,18 @@ const BookItem: React.FC<BookItemProps> = ({
               </div>
             )}
             {/* Badges keep an 8px gap. Two buttons side by side sit 44px
-                center to center, so their 44px hit areas meet and don't overlap. */}
+                center to center, so their 44px hit areas meet and don't overlap.
+                On a narrow card that puts the first one on a status badge, so a
+                mouse gets the 8px gap here too, with 32px hit areas moved outward
+                until they meet. */}
             <div
               className='flex shrink-0 items-center justify-center gap-x-2'
-              style={{ '--action-gap': `${36 - iconSize15}px` } as React.CSSProperties}
+              style={
+                {
+                  '--action-gap': `${36 - iconSize15}px`,
+                  '--action-shift': `calc(${16 - iconSize15 / 2}px - 0.25rem)`,
+                } as React.CSSProperties
+              }
             >
               {!appService?.isMobile && (
                 <button
@@ -414,6 +427,7 @@ const BookItem: React.FC<BookItemProps> = ({
                   className={clsx(
                     'show-detail-button touch-target sm:opacity-0 sm:group-hover:opacity-100',
                     mode === 'grid' && 'max-sm:hidden',
+                    'pointer-fine:has-[+.show-cloud-button]:before:w-[32px]! pointer-fine:has-[+.show-cloud-button]:before:-translate-x-(--action-shift) pointer-fine:has-[+.show-cloud-button]:rtl:before:translate-x-(--action-shift)',
                   )}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => {
@@ -445,19 +459,17 @@ const BookItem: React.FC<BookItemProps> = ({
               )}
               {hasCloudAction && (
                 <button
-                  aria-label={isCloudOnly ? _('Download Book') : _('Upload Book')}
+                  aria-label={cloudAction.label}
+                  title={hasUpdate ? cloudAction.state : undefined}
                   className={clsx(
                     'show-cloud-button touch-target [.show-detail-button+&]:ms-(--action-gap)',
                     mode === 'grid' && 'max-sm:hidden',
+                    'pointer-fine:[.show-detail-button+&]:ms-0 pointer-fine:[.show-detail-button+&]:before:w-[32px]! pointer-fine:[.show-detail-button+&]:before:translate-x-(--action-shift) pointer-fine:[.show-detail-button+&]:rtl:before:-translate-x-(--action-shift)',
                   )}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={handleCloudAction}
                 >
-                  {isCloudOnly ? (
-                    <LiaCloudDownloadAltSolid size={iconSize15} />
-                  ) : (
-                    <LiaCloudUploadAltSolid size={iconSize15} />
-                  )}
+                  <cloudAction.Icon size={iconSize15} />
                 </button>
               )}
             </div>

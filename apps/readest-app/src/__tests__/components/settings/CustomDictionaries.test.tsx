@@ -35,6 +35,7 @@ const platform = vi.hoisted(() => ({
 }));
 const mocks = vi.hoisted(() => ({
   importDictionaries: vi.fn(),
+  deleteDictionary: vi.fn(),
   selectFiles: vi.fn(),
   getAppService: vi.fn(),
   getLookupApps: vi.fn(),
@@ -58,6 +59,7 @@ vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({
     appService: {
       importDictionaries: mocks.importDictionaries,
+      deleteDictionary: mocks.deleteDictionary,
       isIOSApp: platform.ios,
       isAndroidApp: platform.android,
     },
@@ -135,6 +137,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it('preserves dictionary row dimensions when dragging over a differently sized row', () => {
@@ -210,6 +213,26 @@ describe('CustomDictionaries — system dictionary fullscreen', () => {
     expect((screen.getByRole('checkbox', { name: 'Fullscreen' }) as HTMLInputElement).checked).toBe(
       true,
     );
+  });
+
+  it('takes a dictionary off the list before its files are gone (#10007)', async () => {
+    seedSettings({ ...enabledSystemSettings, providerOrder: ['yomitan'] });
+    const save = vi.fn().mockResolvedValue(undefined);
+    useCustomDictionaryStore.setState({
+      dictionaries: [
+        { id: 'yomitan', kind: 'plugin', name: 'Jitendex', bundleDir: 'y', files: {}, addedAt: 1 },
+      ],
+      saveCustomDictionaries: save,
+    });
+    // Its index is being built: the files go once that ends.
+    mocks.deleteDictionary.mockReturnValue(new Promise(() => {}));
+    render(<CustomDictionaries onBack={() => {}} />);
+    fireEvent.click(await screen.findByTitle('Delete Dictionary'));
+    fireEvent.click(await screen.findByTitle('Delete'));
+
+    await waitFor(() => expect(screen.queryByText('Jitendex')).toBeNull());
+    expect(save).toHaveBeenCalledOnce();
+    expect(mocks.deleteDictionary).toHaveBeenCalledOnce();
   });
 
   it('prevents saving unhydrated dictionaries while the initial load is pending', async () => {
@@ -590,6 +613,7 @@ describe('CustomDictionaries — context dictionary (#5544)', () => {
 
   // #8015: a tap on one opens what the X-Ray knows.
   it('underlines X-Ray names in the text once switched on', async () => {
+    vi.stubGlobal('CSS', { highlights: new Map() });
     useCustomTranslatorStore.setState({ translators: [llm('a')], prompts: [], loaded: true });
     seedSettings(contextSettings);
     const saveCustomDictionaries = vi.fn().mockResolvedValue(undefined);
@@ -602,6 +626,23 @@ describe('CustomDictionaries — context dictionary (#5544)', () => {
 
     await waitFor(() => expect(saveCustomDictionaries).toHaveBeenCalled());
     expect(useCustomDictionaryStore.getState().settings.xrayInline).toBe(true);
+  });
+
+  // #10227
+  it.each([
+    [true, 'Needs iOS or iPadOS 17.2 or later'],
+    [false, 'Not available on this device'],
+  ])('says when the system cannot underline names (iOS: %s)', (ios, note) => {
+    platform.ios = ios;
+    vi.stubGlobal('CSS', {});
+    useCustomTranslatorStore.setState({ translators: [llm('a')], prompts: [], loaded: true });
+    seedSettings({ ...contextSettings, xrayInline: true });
+    render(<CustomDictionaries onBack={() => {}} />);
+
+    const toggle = screen.getByRole('checkbox', { name: /^Underline Names in the Text/ });
+    expect((toggle as HTMLInputElement).disabled).toBe(true);
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText(note)).toBeTruthy();
   });
 
   it.each(['instructions', 'tokens'])('persists %s when dismissed without blurring', (field) => {

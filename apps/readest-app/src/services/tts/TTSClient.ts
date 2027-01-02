@@ -1,4 +1,4 @@
-import { TTSGranularity, TTSVoice, TTSVoicesGroup } from './types';
+import { TTSGranularity, TTSMark, TTSVoice, TTSVoicesGroup } from './types';
 import type { SectionMark } from './providers/cache';
 
 type TTSMessageCode = 'boundary' | 'error' | 'end';
@@ -7,6 +7,9 @@ export interface TTSMessageEvent {
   code: TTSMessageCode;
   message?: string;
   mark?: string;
+  // An 'end' for a sentence whose voice could not be reached, or an 'error' after
+  // a run of sentences that were not read.
+  skipped?: boolean;
 }
 
 // What the active engine can actually do, so the controller and UI degrade
@@ -41,6 +44,9 @@ export interface TTSCapabilities {
   // A preload synthesizes and keeps the audio, so preloading the next
   // chapter's opening pays off; engines that ignore preloads skip that work.
   preloadsAudio?: boolean;
+  // A recording holds a paragraph, without the times of the sentences in it: the
+  // text is marked, highlighted and stepped through a paragraph at a time.
+  paragraphMarks?: boolean;
   // The audio plays in the native-tts plugin's playout player, in the app
   // process rather than the WebView, so Android's media service can pause and
   // resume it while the WebView is frozen (#8141).
@@ -68,6 +74,11 @@ export interface TTSClient {
   getVoices(lang: string): Promise<TTSVoicesGroup[]>;
   getGranularities(): TTSGranularity[];
   getCapabilities(): TTSCapabilities;
+  // Which voice reads `lang` can decide a capability: called before an utterance
+  // or a download is made of text in it.
+  settleCapabilities?(lang: string): Promise<void>;
+  // A paragraph's marks as the engine requests them, when not one by one.
+  joinMarks?(marks: TTSMark[]): Promise<TTSMark[]>;
   // Ordered sentences of a section (timeline enumeration), consumed by
   // clients with a persistent cache to drive section-pack compaction.
   registerSectionManifest?(section: number, marks: SectionMark[]): void | Promise<void>;
@@ -82,6 +93,9 @@ export interface TTSClient {
   // when capabilities.mediaClock is true; the section timeline treats absence
   // as sentence-granularity positions.
   getChunkPosition?(markName?: string): number | null;
+  // Milliseconds for which the speakers still play the last utterance after its
+  // 'end', which comes early so that the next one starts on time.
+  getUnheardMs?(): number;
   // How far through the chunk now sounding, 0..1. Reported as a single value
   // rather than position/duration so it cannot skew between two calls, and so a
   // playback rate change cannot be applied to one but not the other.

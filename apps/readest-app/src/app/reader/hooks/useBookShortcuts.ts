@@ -33,7 +33,8 @@ import useShortcuts from '@/hooks/useShortcuts';
 import { loadShortcuts } from '@/helpers/shortcuts';
 import { matchesShortcut } from '@/utils/shortcutKeys';
 import useBooksManager from './useBooksManager';
-import { hasReaderControlsOverlay } from '../utils/readerOverlay';
+import { closePanel } from '../utils/comicPanels';
+import { hasReaderControlsOverlay, hasReaderOverlay } from '../utils/readerOverlay';
 import { isTurnTaken } from '../utils/readerTurn';
 import { getReadingRulerMoveDirection, isReadingRulerMoveKey } from '../utils/readingRuler';
 
@@ -140,24 +141,31 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
     return true;
   };
 
-  // Standard desktop selection shortcuts (#4728). After a selection the reader
-  // container holds focus, so Shift+←/→ keystrokes land here in the parent (not
-  // the iframe). Extend the iframe selection ourselves; for keys forwarded from
-  // a focused iframe (the browser already extended natively) just report that a
-  // selection exists. Returning true stops the page-turn shortcut from firing.
+  // Standard desktop selection shortcuts (#4728). Returning true stops the
+  // page-turn shortcut from firing. After a selection the focus is in the reader
+  // container on desktop and in the book on phones and tablets. A key pressed in
+  // the book gets here before the browser acts on it, and is then cancelled, so
+  // the selection is ours to extend. Only a key the book posted afterwards has
+  // been through the browser: that one just reports that a selection exists.
   const adjustTextSelection = (event?: KeyboardEvent | MessageEvent) => {
     const isNative = event instanceof KeyboardEvent;
     const src: KeyModifiers | undefined = isNative ? event : event?.data;
     if (!src?.key) return false;
-    const view = getView(sideBarBookKey ?? '');
-    const contents = view?.renderer?.getContents?.() ?? [];
-    const extended = extendSelectionFromContents(contents, src, isNative);
+    const bookKey = (!isNative && event?.data?.bookKey) || sideBarBookKey || '';
+    const view = getView(bookKey);
+    // A key pressed in the book is for that page: another can hold an older selection.
+    const contents = (view?.renderer?.getContents?.() ?? []).filter(
+      ({ doc }) => event?.type !== 'iframe-keydown' || doc.hasFocus(),
+    );
+    const extended = extendSelectionFromContents(contents, src, event?.type !== 'message');
     // Keyboard turn-on-cross (#4741): when the extended selection's focus leaves
     // the visible page in paginated mode, turn the page so the growing selection
-    // stays in view. Only for keys we extended ourselves (the native parent
-    // path); the focused-iframe path lets the browser scroll the focus in.
-    if (extended && isNative && !getViewSettings(sideBarBookKey ?? '')?.scrolled) {
-      const dir = keyboardTurnDirection(contents, getReadingAreaRect(sideBarBookKey ?? ''));
+    // stays in view. Only for keys that reach the parent: the paginator follows
+    // the ones pressed in the book.
+    const viewSettings = getViewSettings(sideBarBookKey ?? '');
+    if (extended && isNative && !viewSettings?.scrolled) {
+      const area = getReadingAreaRect(sideBarBookKey ?? '');
+      const dir = keyboardTurnDirection(contents, area, viewSettings?.rtl);
       if (dir === 'next') view?.next();
       else if (dir === 'prev') view?.prev();
     }
@@ -194,8 +202,10 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
     const sel = contents.map(({ doc }) => doc.getSelection()).find((s) => s && !s.isCollapsed);
     if (!sel || !key || !applyVimMotion(sel, key)) return false;
     // Turn the page when the moving end leaves it, as Shift+←/→ does (#4741).
-    if (!getViewSettings(sideBarBookKey ?? '')?.scrolled) {
-      const dir = keyboardTurnDirection(contents, getReadingAreaRect(sideBarBookKey ?? ''));
+    const viewSettings = getViewSettings(sideBarBookKey ?? '');
+    if (!viewSettings?.scrolled) {
+      const area = getReadingAreaRect(sideBarBookKey ?? '');
+      const dir = keyboardTurnDirection(contents, area, viewSettings?.rtl);
       if (dir === 'next') view?.next();
       else if (dir === 'prev') view?.prev();
     }
@@ -207,6 +217,12 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
     useVimFindStore.getState().closeFind();
     getView(sideBarBookKey)?.deselect();
     return true;
+  };
+
+  const showWholeComicPage = () => {
+    if (hasReaderOverlay()) return false;
+    const pages = getView(sideBarBookKey)?.renderer.getContents() ?? [];
+    return pages.some(({ doc }) => closePanel(doc));
   };
 
   const goLeft = () => {
@@ -660,7 +676,7 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
       onVimNextMatch: () => stepVimMatch(1),
       onVimPrevMatch: () => stepVimMatch(-1),
       onVimExtendSelection: extendVimSelection,
-      onEscape: exitVimFind,
+      onEscape: () => exitVimFind() || showWholeComicPage(),
       onSwitchSideBar: switchSideBar,
       onToggleSideBar: toggleSideBar,
       onOpenTableOfContents: openTableOfContents,

@@ -16,12 +16,14 @@ import {
 } from '@/services/sync/cloudSyncProvider';
 import { isDemoBook } from '@/services/demoBooks';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
-import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
+import { isBookOrbitSyncedAudiobook } from '@/services/bookorbit/librarySync';
+import { isServerSyncedBook } from '@/services/serverBooks';
 import { ensureFeedBookCover } from '@/services/rss/feedBook';
 import { fetchAbsBookCover } from '@/services/audiobookshelf/librarySync';
 import { mergeBookMetadata, shouldApplyRemoteBookMetadata } from '@/services/sync/file/merge';
 import { runFileLibrarySyncPass } from '@/services/sync/file/runLibrarySync';
 import {
+  makeCopyStatusMerge,
   pickFresherReadingStatus,
   needsCoverRefresh,
   pickFresherCover,
@@ -70,7 +72,9 @@ export const useBooksSync = () => {
       // user's content — they never go to the cloud (issue #5049).
       .filter(
         (book) =>
-          !isDemoBook(book) && !(isBookOrbitSyncedBook(book) && !book.syncedAt && !book.uploadedAt),
+          !isDemoBook(book) &&
+          !isBookOrbitSyncedAudiobook(book) &&
+          !(isServerSyncedBook(book) && !book.syncedAt && !book.uploadedAt),
       )
       .filter(
         (book) =>
@@ -399,13 +403,14 @@ export const useBooksSync = () => {
       }),
     );
 
+    const mergeCopyStatus = makeCopyStatusMerge(cloudBooks);
     // A reader can turn a page while another book's cover is downloading, or
     // during the merge itself: merge again if the shelf changed under it.
     let shelf: Book[];
     let updatedLibrary: Book[];
     do {
       shelf = useLibraryStore.getState().library;
-      updatedLibrary = await Promise.all(shelf.map(processOldBook));
+      updatedLibrary = (await Promise.all(shelf.map(processOldBook))).map(mergeCopyStatus);
     } while (shelf !== useLibraryStore.getState().library);
     setLibrary(updatedLibrary);
     const save = async (books: Book[]) => {

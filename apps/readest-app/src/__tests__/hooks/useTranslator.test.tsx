@@ -45,6 +45,8 @@ import { useTranslator } from '@/hooks/useTranslator';
 import { useCustomTranslatorStore } from '@/store/customTranslatorStore';
 import { eventDispatcher } from '@/utils/event';
 import {
+  ErrorCodes,
+  getTranslator,
   getTranslatorDisplayLabel,
   getTranslators,
   isTranslatorAvailable,
@@ -95,6 +97,24 @@ describe('custom translators in the registry and useTranslator', () => {
     isTauriMock.mockReturnValue(true);
     useCustomTranslatorStore.setState({ translators: [llm, { ...deepl, updatedAt: 2 }] });
     expect(getTranslators().find((t) => t.name === 'custom:dl')!.disabled).toBe(false);
+  });
+
+  it('returns the translator it switched to when DeepL is past its daily quota', async () => {
+    const fetchMock = vi
+      .spyOn(window, 'fetch')
+      .mockResolvedValue(
+        Response.json({ error: ErrorCodes.DAILY_QUOTA_EXCEEDED }, { status: 429 }),
+      );
+    const { result } = renderHook(() => useTranslator({ provider: 'deepl', targetLang: 'fr' }));
+    expect(result.current.translator?.name).toBe('deepl');
+    await act(async () => {
+      await expect(result.current.translate(['Hello'])).rejects.toThrow(
+        ErrorCodes.DAILY_QUOTA_EXCEEDED,
+      );
+    });
+    fetchMock.mockRestore();
+    getTranslator('deepl')!.quotaExceeded = false;
+    expect(result.current.translator?.name).toBe('azure');
   });
 
   it('caches custom translations under a prompt-aware key and forwards the book context', async () => {
@@ -239,14 +259,20 @@ describe('translations of a book synced with Book Data', () => {
     expect(dest.lists).toBe(1);
   });
 
-  it('syncs nothing with Book Data off', async () => {
+  it('does not ask again with Book Data off once the shared cache let a translation go', async () => {
     h.destinations = [];
     generateTextMock.mockResolvedValue({ text: 'Bonjour' });
     const app = device();
-    const { hook, out } = await translateOn(app);
-    expect(out).toEqual(['Bonjour']);
-    hook.unmount();
+    const first = await translateOn(app);
+    expect(first.out).toEqual(['Bonjour']);
+    first.hook.unmount();
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(app.files.size).toBe(0);
+
+    generateTextMock.mockReset();
+    // Starts with an empty shared cache.
+    const later = await translateOn(app);
+    expect(later.out).toEqual(['Bonjour']);
+    expect(generateTextMock).not.toHaveBeenCalled();
+    later.hook.unmount();
   });
 });

@@ -2,10 +2,10 @@ import type { Location, SectionFragment } from '@/libs/document';
 import type { BookProgress, PageInfo, ViewSettings } from '@/types/book';
 import type { FoliateView } from '@/types/view';
 import {
-  CHUNKED_SECTION_THRESHOLD,
   type CalibratedSectionSource,
   getCalibratedPagePair,
   getScreenPageMap,
+  isChunkedSection,
   locateScreenPage,
 } from '@/utils/chapterScreens';
 
@@ -38,7 +38,10 @@ export const getScreenPageInfo = (
   sections: CalibratedSectionSource[],
   progress: BookProgress | null | undefined,
   // The page on screen: the renderer's, or the page a native turn previews.
-  screen: { page: number; atEnd?: boolean } | undefined = view?.renderer,
+  screen: { page: number; atEnd?: boolean } | undefined = view?.renderer && {
+    page: view.renderer.page,
+    atEnd: view.renderer.atLastPage,
+  },
 ): PageInfo => {
   const spine = progress?.section?.current ?? 0;
   const sectionFractions = view?.getSectionFractions() ?? [];
@@ -51,7 +54,7 @@ export const getScreenPageInfo = (
     sections,
     spine,
     screen?.page ?? 0,
-    (sections[spine]?.size ?? 0) > CHUNKED_SECTION_THRESHOLD,
+    isChunkedSection(sections[spine]),
     chapterFraction,
   );
   // At two columns a short last chapter can share the last screen with the

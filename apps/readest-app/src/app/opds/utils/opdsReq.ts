@@ -70,23 +70,18 @@ const isOnHost = (url: string, domain: string): boolean => {
 };
 
 /**
- * standardebooks.org answers web.readest.com's proxy with 403, but serves its
- * covers to browsers with `Access-Control-Allow-Origin: *`, so the web app
- * loads them directly. CachedImage requests them in CORS mode.
- */
-export const needsImageProxy = (url: string): boolean =>
-  needsProxy(url) && !isOnHost(url, 'standardebooks.org');
-
-/**
  * On iOS/macOS the webview serves the app from the secure `tauri://localhost`
  * origin, so a plain-http cover in an <img> is mixed content. WebKit's Local
  * Network Access rules only let it through when the host is an address WebKit
  * classifies as local (e.g. 192.168.x.x); a Tailscale 100.x address or any
  * hostname is blocked before a request is ever sent (#6637). Such images are
  * downloaded natively into the cache instead.
+ *
+ * So are the covers of standardebooks.org, which answers 403 to an image that
+ * is embedded in another site's page (`Sec-Fetch-Site: cross-site`).
  */
 export const needsNativeImageFetch = (url: string): boolean => {
-  return isTauriAppPlatform() && url.startsWith('http:');
+  return isTauriAppPlatform() && (url.startsWith('http:') || isOnHost(url, 'standardebooks.org'));
 };
 
 /**
@@ -279,11 +274,12 @@ export const probeAuth = async (
   } = extractCredentialsFromURL(url);
 
   const finalUsername = username || urlUsername;
-  const finalPassword = password || urlPassword;
+  const finalPassword = password || urlPassword || '';
   const normalizedCustomHeaders = normalizeCustomHeaders(customHeaders);
 
-  // No credentials provided, can't generate auth header
-  if (!finalUsername || !finalPassword) {
+  // No username, can't generate auth header. A password is optional: Standard
+  // Ebooks asks for an email address with the password left empty.
+  if (!finalUsername) {
     return null;
   }
 
@@ -400,7 +396,7 @@ export const fetchWithAuth = async (
   } = extractCredentialsFromURL(url);
 
   const finalUsername = username || urlUsername;
-  const finalPassword = password || urlPassword;
+  const finalPassword = password || urlPassword || '';
   const normalizedCustomHeaders = normalizeCustomHeaders(customHeaders);
 
   // Send Basic auth preemptively when credentials are available. Servers that
@@ -408,8 +404,7 @@ export const fetchWithAuth = async (
   // so the user keeps seeing guest content unless the auth header is included
   // on the first request. Digest auth can't be sent preemptively (it needs the
   // server's nonce), so Digest servers still fall through to the retry below.
-  const preemptiveAuth =
-    finalUsername && finalPassword ? createBasicAuth(finalUsername, finalPassword) : null;
+  const preemptiveAuth = finalUsername ? createBasicAuth(finalUsername, finalPassword) : null;
 
   const proxied = useProxy && needsProxy(cleanUrl);
   const fetchURL = proxied ? getProxiedURL(cleanUrl, false, normalizedCustomHeaders) : cleanUrl;
@@ -445,7 +440,7 @@ export const fetchWithAuth = async (
   }
 
   // Handle authentication if needed
-  if (!res.ok && (res.status === 401 || res.status === 403) && finalUsername && finalPassword) {
+  if (!res.ok && (res.status === 401 || res.status === 403) && finalUsername) {
     const wwwAuthenticate = res.headers.get('WWW-Authenticate');
     if (wwwAuthenticate) {
       let authHeader: string | null = null;

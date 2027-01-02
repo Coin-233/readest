@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PiSun } from 'react-icons/pi';
 import { useEnv } from '@/context/EnvContext';
 import { useThemeStore } from '@/store/themeStore';
@@ -12,6 +12,7 @@ import { debounce } from '@/utils/debounce';
 import Slider from '@/components/Slider';
 import { SettingLabel } from '@/components/settings/primitives';
 import ThemeModeSelector from '@/components/settings/theme/ThemeModeSelector';
+import PageColorSettings from '../PageColorSettings';
 import { ANDROID_BOTTOM_INSET, getPanelMaxHeight } from './utils';
 
 const SCREEN_BRIGHTNESS_LIMITS = {
@@ -21,6 +22,7 @@ const SCREEN_BRIGHTNESS_LIMITS = {
 } as const;
 
 interface ColorPanelProps {
+  bookKey: string;
   actionTab: string;
   bottomOffset: string;
   forceMobileLayout: boolean;
@@ -29,6 +31,7 @@ interface ColorPanelProps {
 }
 
 export const ColorPanel: React.FC<ColorPanelProps> = ({
+  bookKey,
   actionTab,
   bottomOffset,
   forceMobileLayout,
@@ -61,6 +64,17 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
       }
     });
   }, [actionTab, appService, getScreenBrightness]);
+
+  // The selected color may be far down the row: bring it to the middle.
+  const selectedRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const card = selectedRef.current;
+    const row = card?.parentElement;
+    if (actionTab !== 'color' || !card || !row) return;
+    const cardRect = card.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    row.scrollLeft += cardRect.left + cardRect.width / 2 - (rowRect.left + rowRect.width / 2);
+  }, [actionTab]);
 
   const debouncedSetScreenBrightness = useMemo(
     () =>
@@ -154,12 +168,13 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
           {allThemes.map(({ name, label, colors }) => (
             <button
               key={name}
+              ref={themeColor === name ? selectedRef : null}
               onClick={() => setThemeColor(name)}
               className={clsx(
                 'flex shrink-0 flex-col items-center justify-center rounded-lg p-3 transition-all',
-                'h-[40px] min-w-[80px]',
+                'eink:border-base-content eink:border h-[40px] min-w-[80px]',
                 themeColor === name
-                  ? 'ring-primary ring-offset-base-200 ring-2 ring-offset-2'
+                  ? 'ring-primary eink:ring-base-content ring-offset-base-200 ring-2 ring-offset-2'
                   : 'hover:opacity-80',
               )}
               style={{
@@ -171,6 +186,7 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
             </button>
           ))}
         </div>
+        <PageColorSettings bookKey={bookKey} className='px-2 pt-2' />
       </div>
     </div>
   );

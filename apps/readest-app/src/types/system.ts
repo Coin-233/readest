@@ -38,6 +38,8 @@ export type ResolvedPath = {
 export type FileItem = {
   path: string;
   size: number;
+  /** The file a link leads to, when links are followed. */
+  target?: string;
 };
 
 export type FileInfo = {
@@ -71,16 +73,22 @@ export interface FileSystem {
   /**
    * `atomic` (text, in the native app) replaces the file through a synced temp
    * file, so a crash or power cut leaves the old content or the new one, never
-   * an empty file (#8714).
+   * an empty file (#8714). `remakeDir` makes the file's folder again when that
+   * fails, for one that another window may have removed.
    */
   writeFile(
     path: string,
     base: BaseDir,
     content: string | ArrayBuffer | File,
-    options?: { atomic?: boolean },
+    options?: { atomic?: boolean; remakeDir?: boolean },
   ): Promise<void>;
   removeFile(path: string, base: BaseDir): Promise<void>;
-  readDir(path: string, base: BaseDir, extensions?: string[]): Promise<FileItem[]>;
+  readDir(
+    path: string,
+    base: BaseDir,
+    extensions?: string[],
+    followLinks?: boolean,
+  ): Promise<FileItem[]>;
   findFileByExtension?(path: string, base: BaseDir, extension: string): Promise<string | undefined>;
   createDir(path: string, base: BaseDir, recursive?: boolean): Promise<void>;
   removeDir(path: string, base: BaseDir, recursive?: boolean): Promise<void>;
@@ -128,6 +136,8 @@ export interface AppService {
   hasUpdater: boolean;
   hasOrientationLock: boolean;
   hasScreenBrightness: boolean;
+  /** Readest draws what the sleeping device shows: the last book's cover, if asked to (Kobo). */
+  hasSleepCover: boolean;
   /** True when a hardware ambient light sensor can drive Ambient Mode. */
   hasAmbientLightSensor: boolean;
   hasIAP: boolean;
@@ -194,7 +204,13 @@ export interface AppService {
   getCachedImageUrl(pathOrUrl: string): Promise<string>;
   selectDirectory(mode: SelectDirectoryMode): Promise<string>;
   selectFiles(name: string, extensions: string[]): Promise<string[]>;
-  readDirectory(path: string, base: BaseDir, extensions?: string[]): Promise<FileItem[]>;
+  /** `followLinks` also lists the fonts that links lead to, and allows reading them. */
+  readDirectory(
+    path: string,
+    base: BaseDir,
+    extensions?: string[],
+    followLinks?: boolean,
+  ): Promise<FileItem[]>;
   /**
    * Best-effort: extend the Tauri `fs_scope` and `asset_protocol_scope`
    * to cover the given paths. No-op on web. Used after a directory or
@@ -295,6 +311,7 @@ export interface AppService {
   loadLibraryBooks(): Promise<Book[]>;
   requestCoverThumbnail(book: Book): void;
   getCoverThumbnailUrl(book: Book): string | null;
+  retryLibrarySave?: boolean;
   saveLibraryBooks(books: Book[], options?: SaveLibraryBooksOptions): Promise<void>;
   getCoverImageUrl(book: Book): string;
   getCoverImageBlobUrl(book: Book): Promise<string>;

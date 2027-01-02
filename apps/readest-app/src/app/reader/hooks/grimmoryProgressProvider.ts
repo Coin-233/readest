@@ -1,4 +1,5 @@
 import { useBookDataStore } from '@/store/bookDataStore';
+import { useGrimmorySyncStore } from '@/store/bookSyncStore';
 import { FIXED_LAYOUT_FORMATS } from '@/types/book';
 import type { Book } from '@/types/book';
 import type { AppService } from '@/types/system';
@@ -7,6 +8,7 @@ import {
   GrimmoryClient,
   GrimmoryRequestError,
   grimmoryAccountKey,
+  grimmoryConnection,
 } from '@/services/grimmory/GrimmoryClient';
 import { GrimmorySyncStore } from '@/services/grimmory/GrimmorySyncStore';
 import { grimmoryProgressBody, grimmoryRemoteProgress } from '@/services/grimmory/progress';
@@ -77,32 +79,22 @@ const createGrimmoryProgressClient = (
  */
 export const grimmoryProgressProvider: KosyncProgressProvider = {
   name: 'grimmory',
+  syncStore: useGrimmorySyncStore,
   positions: 'cfi',
   createClient: createGrimmoryProgressClient,
   selectConfig: (settings) => {
     const grimmory = settings.grimmory;
-    if (
-      !grimmory.enabled ||
-      !grimmory.syncProgress ||
-      !grimmory.serverUrl ||
-      !grimmory.username ||
-      !grimmory.password
-    ) {
-      return null;
-    }
+    const connection = grimmoryConnection(grimmory);
+    if (!grimmory.enabled || !grimmory.syncProgress || !connection) return null;
     return {
+      ...connection,
       enabled: true,
-      serverUrl: grimmory.serverUrl,
-      username: grimmory.username,
       userkey: '',
-      password: grimmory.password,
       // Grimmory records no device.
       deviceId: '',
       deviceName: '',
       checksumMethod: 'binary',
       strategy: grimmory.strategy,
-      customHeaders: grimmory.customHeaders,
-      allowSelfSignedCert: grimmory.allowSelfSignedCert,
     };
   },
 };

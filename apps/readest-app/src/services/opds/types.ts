@@ -27,6 +27,15 @@ export const OPDS_SUBSCRIPTIONS_DIR = 'OPDS';
 // app-startup check and pull-to-refresh trigger.
 export const AUTO_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
+const SHELF_HASH_PREFIX = 'opds:';
+/**
+ * Names a catalog's book on the bookshelf and in the transfer queue, where
+ * others have a file hash. Two catalogs can list a book under one id.
+ */
+export const getShelfEntryHash = ({ id, pageUrl }: { id: string; pageUrl: string }) =>
+  `${SHELF_HASH_PREFIX}${pageUrl} ${id}`;
+export const isShelfEntryHash = (hash: string) => hash.startsWith(SHELF_HASH_PREFIX);
+
 // --- Types ---
 
 export interface PendingItem {

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   appService: { isAndroidApp: true, isMobile: true },
   config: { booknotes: [] as object[], viewSettings: {} },
+  progress: { page: 1, sectionHref: 'chapter.xhtml', location: '' },
   viewSettings: {
     annotationToolbarItems: [] as string[],
     noteExportConfig: {},
@@ -19,6 +20,7 @@ const h = vi.hoisted(() => ({
     vertical: false,
   },
   onLoad: null as null | ((event: Event) => void),
+  onRelocate: null as null | ((event: Event) => void),
   contents: [] as { doc: Document; index: number }[],
   addAnnotation: vi.fn(),
   handleTouchStart: vi.fn(),
@@ -103,7 +105,7 @@ vi.mock('@/store/readerStore', () => {
 
 vi.mock('@/store/readerProgressStore', () => ({
   getBookProgress: () => ({ page: 1 }),
-  useBookProgress: () => ({ page: 1, sectionHref: 'chapter.xhtml' }),
+  useBookProgress: () => h.progress,
 }));
 
 vi.mock('@/store/notebookStore', () => ({
@@ -141,8 +143,12 @@ vi.mock('@/app/reader/hooks/useHardcoverSync', () => ({ useHardcoverSync: () => 
 vi.mock('@/app/reader/hooks/usePageboundSync', () => ({ usePageboundSync: () => {} }));
 vi.mock('@/app/reader/hooks/useNotionSync', () => ({ useNotionSync: () => {} }));
 vi.mock('@/app/reader/hooks/useFoliateEvents', () => ({
-  useFoliateEvents: (_view: unknown, handlers: { onLoad: (event: Event) => void }) => {
+  useFoliateEvents: (
+    _view: unknown,
+    handlers: { onLoad: (event: Event) => void; onRelocate: (event: Event) => void },
+  ) => {
     h.onLoad = handlers.onLoad;
+    h.onRelocate = handlers.onRelocate;
   },
 }));
 vi.mock('@/app/reader/hooks/useRendererInputListeners', () => ({
@@ -202,6 +208,7 @@ vi.mock('@/app/reader/components/annotator/ImportAnnotationsDialog', () => ({
 import Annotator from '@/app/reader/components/annotator/Annotator';
 import type { useTextSelector } from '@/app/reader/hooks/useTextSelector';
 import { transformContent } from '@/services/transformService';
+import { NOTE_PREFIX } from '@/types/view';
 
 const highlight = (id: string, cfi: string) => ({
   id,
@@ -222,6 +229,7 @@ describe('Annotator mounted after the first page', () => {
   beforeEach(() => {
     h.contents = [];
     h.config.booknotes = [];
+    h.progress.location = '';
   });
   afterEach(() => {
     cleanup();
@@ -244,6 +252,30 @@ describe('Annotator mounted after the first page', () => {
     expect(h.handleMouseDown).toHaveBeenCalledTimes(1);
   });
 
+  // A PDF lists only the pages it shows: the next one, preloaded by then, comes
+  // up without a `load` of its own.
+  test('handles selection on a page of a PDF preloaded before it mounted', () => {
+    const [shown, next, later] = ['shown', 'next', 'later'].map((title) =>
+      document.implementation.createHTMLDocument(title),
+    ) as [Document, Document, Document];
+    const turnTo = (doc: Document, index: number) => {
+      h.contents = [{ doc, index }];
+      act(() => h.onRelocate!(new CustomEvent('relocate', { detail: {} })));
+    };
+    h.contents = [{ doc: shown, index: 0 }];
+    renderAnnotator();
+    act(() => h.onLoad!(new CustomEvent('load', { detail: { doc: later, index: 2 } })));
+    turnTo(next, 1);
+    turnTo(later, 2);
+    turnTo(next, 1);
+    turnTo(shown, 0);
+
+    for (const [i, doc] of [shown, next, later].entries()) {
+      doc.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      expect(h.handleContextmenu, doc.title).toHaveBeenCalledTimes(i + 1);
+    }
+  });
+
   test('draws the highlights on the pages loaded before it mounted', () => {
     const onPage = highlight('a', 'epubcfi(/6/8!/4/2,/1:0,/1:4)');
     const elsewhere = highlight('b', 'epubcfi(/6/20!/4/2,/1:0,/1:4)');
@@ -253,6 +285,18 @@ describe('Annotator mounted after the first page', () => {
 
     expect(h.addAnnotation).toHaveBeenCalledWith(onPage);
     expect(h.addAnnotation).not.toHaveBeenCalledWith(elsewhere);
+  });
+
+  // A tap goes to what was drawn last, and an icon covers part of its words.
+  test('draws the icon of a note over the highlights', () => {
+    const cfis = ['epubcfi(/6/8!/4/2,/1:0,/1:4)', 'epubcfi(/6/8!/4/2,/1:5,/1:9)'];
+    h.config.booknotes = cfis.map((cfi) => ({ ...highlight(cfi, cfi), note: 'a thought' }));
+    h.progress.location = 'epubcfi(/6/8!/4,/2/1:0,/8/1:4)';
+    h.contents = [{ doc: document.implementation.createHTMLDocument('shown'), index: 3 }];
+    renderAnnotator();
+
+    const drawn = h.addAnnotation.mock.calls.map(([note]) => note.value ?? note.cfi);
+    expect(drawn.slice(-2)).toEqual(cfis.map((cfi) => `${NOTE_PREFIX}${cfi}`));
   });
 
   test('sets up a page loaded after it mounted once', () => {

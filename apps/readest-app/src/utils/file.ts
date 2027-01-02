@@ -365,6 +365,7 @@ export class RemoteFile extends File implements ClosableFile {
     }
     this.#size = Number(response.headers.get('content-range')?.split('/')[1]);
     this.#type = response.headers.get('content-type') || '';
+    await response.body?.cancel();
     return this;
   }
 
@@ -377,6 +378,8 @@ export class RemoteFile extends File implements ClosableFile {
     }
     this.#size = Number(response.headers.get('x-total-size'));
     this.#type = response.headers.get('content-type') || '';
+    // Unread, it keeps a file descriptor of the web view open until it is collected.
+    await response.body?.cancel();
     return this;
   }
 
@@ -451,7 +454,9 @@ export class RemoteFile extends File implements ClosableFile {
     if (rangeSize > RemoteFile.MAX_CACHE_CHUNK_SIZE) return this.fetchRangePart(start, end);
 
     // Convert the inclusive request to a half open range before sharing the read.
-    const readAheadEnd = Math.max(end + 1, start + RemoteFile.MAX_CACHE_CHUNK_SIZE - 1024);
+    // Read ahead by the full size: zip.js asks for 64 KiB at a time, and a block
+    // that ends 1 KiB short of its second chunk is read twice.
+    const readAheadEnd = start + RemoteFile.MAX_CACHE_CHUNK_SIZE;
     return this.#cache.read(start, end + 1, Math.min(this.size, readAheadEnd));
   }
 

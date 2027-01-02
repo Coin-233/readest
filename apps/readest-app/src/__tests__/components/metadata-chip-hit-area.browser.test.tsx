@@ -38,7 +38,7 @@ vi.mock('@/store/themeStore', () => ({
 }));
 vi.mock('@/hooks/useKeyDownActions', () => ({ useKeyDownActions: () => {} }));
 vi.mock('@/helpers/settings', () => ({ saveSysSettings: vi.fn() }));
-vi.mock('@/utils/open', () => ({ openExternalUrl: vi.fn() }));
+vi.mock('@/utils/open', () => ({ openExternalUrl: vi.fn(), openReadingLink: vi.fn() }));
 vi.mock('@/components/BookCover', () => ({ __esModule: true, default: () => null }));
 vi.mock('@/hooks/useResponsiveSize', () => ({
   useResponsiveSize: (n: number) => n,
@@ -105,7 +105,7 @@ it('gives every clickable chip a 32px hit area that stays off its neighbors', ()
   renderDetails(AUTHORS);
 
   const chipsIn = (label: string, names: string[]) => {
-    const section = screen.getByText(label).closest('.col-span-2') as HTMLElement;
+    const section = screen.getByText(label).closest('.col-span-full') as HTMLElement;
     return names.map((name) => within(section).getByRole('button', { name }));
   };
   const chips = [

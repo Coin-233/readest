@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   push: vi.fn(),
   range: null as Range | null,
   play: vi.fn(),
+  suspend: vi.fn(),
 }));
 
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: state.user }) }));
@@ -28,13 +29,15 @@ vi.mock('@/store/readerProgressStore', () => ({
 vi.mock('@/services/tts/voicePreview', () => ({
   canPreviewEngine: () => true,
   primeVoicePreview: vi.fn(),
-  suspendReadingForPreview: vi.fn().mockResolvedValue(false),
+  suspendReadingForPreview: state.suspend,
   playVoicePreview: state.play,
   READEST_TTS_ENGINE: 'readest-tts',
 }));
 
 import { TTSUtils } from '@/services/tts/TTSUtils';
+import { eventDispatcher } from '@/utils/event';
 import TTSVoicesPage from '@/components/settings/TTSVoicesPage';
+import { useOnDeviceVoicesStore } from '@/store/onDeviceVoicesStore';
 
 const VOICES: Record<string, TTSVoicesGroup[]> = {
   en: [
@@ -127,9 +130,27 @@ describe('TTSVoicesPage', () => {
     state.user = { id: 'u' };
     state.range = null;
     state.play.mockReset().mockResolvedValue(undefined);
+    state.suspend.mockReset().mockResolvedValue(false);
   });
 
   afterEach(cleanup);
+
+  it('lists the voices again once the on-device ones are downloaded or deleted', async () => {
+    const setInstalled = (installed: boolean) =>
+      act(() =>
+        useOnDeviceVoicesStore.setState({ status: { supported: true, installed, size: 90 } }),
+      );
+    setInstalled(false);
+    let voices = VOICES['fr']!;
+    renderPage({ library: { languages: ['en'], getVoices: async () => voices } });
+    await screen.findByText('Yvette');
+    voices = VOICES['en']!;
+    setInstalled(true);
+    expect(await screen.findByText('Oliver')).toBeTruthy();
+    voices = VOICES['fr']!;
+    setInstalled(false);
+    await waitFor(() => expect(screen.queryByText('Oliver')).toBeNull());
+  });
 
   it("picks a language's default voice without touching the other languages", async () => {
     const { onDefaultChange } = renderPage();
@@ -145,6 +166,44 @@ describe('TTSVoicesPage', () => {
     fireEvent.click(await screen.findByText('Yvette'));
     expect(TTSUtils.getDefaultVoice('fr')?.voiceId).toBe('fr-FR-YvetteNeural');
     expect(TTSUtils.getDefaultVoice('en')?.voiceId).toBe('en-GB-OliverNeural');
+  });
+
+  describe('with a book being read aloud', () => {
+    const heard: unknown[] = [];
+    const onVoice = (event: CustomEvent) => {
+      heard.push({ ...event.detail, saved: TTSUtils.getDefaultVoice('en')?.voiceId });
+    };
+    const oliver = {
+      engine: 'edge-tts',
+      lang: 'en',
+      voiceId: 'en-GB-OliverNeural',
+      saved: 'en-GB-OliverNeural',
+    };
+
+    beforeEach(() => {
+      heard.length = 0;
+      eventDispatcher.on('tts-default-voice', onVoice);
+    });
+
+    afterEach(() => eventDispatcher.off('tts-default-voice', onVoice));
+
+    it('tells it which voice was picked, once that is saved', async () => {
+      renderPage();
+      fireEvent.click((await screen.findByText('Oliver')).closest('button')!);
+      expect(heard).toEqual([oliver]);
+    });
+
+    it('ends a preview, even one that is still pausing it', async () => {
+      let paused = (_: boolean) => {};
+      state.suspend.mockReturnValue(new Promise((resolve) => (paused = resolve)));
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview Oliver' }));
+      fireEvent.click(screen.getByText('Oliver').closest('button')!);
+      expect(heard).toEqual([oliver]);
+      paused(true);
+      await waitFor(() => expect(state.play).toHaveBeenCalled());
+      expect(state.play.mock.calls[0]![1].aborted).toBe(true);
+    });
   });
 
   it('a voice the plan lacks can be previewed but leads to the plans to be chosen', async () => {

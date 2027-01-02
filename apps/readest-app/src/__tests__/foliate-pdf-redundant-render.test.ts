@@ -275,6 +275,9 @@ describe('PDF re-render (#6071)', () => {
 
     // Shown, the page is drawn again at a new scale.
     layer.getBoundingClientRect = () => new DOMRect(0, 0, 1200, 1600);
+    // Chromium gives a <br> a box; without one, as in WebKit, it is left alone.
+    for (const br of layer.querySelectorAll('br'))
+      br.getBoundingClientRect = () => new DOMRect(0, 0, 0, 18);
     await onZoom({ doc, scale: 2 });
     await onZoom({ doc, scale: 1.5 });
 
@@ -285,6 +288,17 @@ describe('PDF re-render (#6071)', () => {
     expect(breaks[0]!.parentElement!.style.left).toBe(`${(500 / 1200) * 100}%`);
     // Placed once: a later render doesn't wrap them again.
     for (const br of breaks) expect(br.parentElement!.parentElement).toBe(layer);
+  });
+
+  // iOS selects an element without children as one thing: with an end of the
+  // selection in the page-sized gap cover, it highlighted the whole page (#10300).
+  it('never leaves the gap cover without a child, and gives it no text', async () => {
+    const { onZoom, doc } = await openFirstPage();
+    await onZoom({ doc, scale: 1 });
+
+    const cover = doc.querySelector('.textLayer > .endOfContent')!;
+    expect(cover.childNodes).toHaveLength(1);
+    expect(cover.textContent).toBe('');
   });
 
   it('keeps the text layer when the page colours change', async () => {

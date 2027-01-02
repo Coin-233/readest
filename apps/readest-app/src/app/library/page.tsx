@@ -21,6 +21,7 @@ import {
   selectNewImportableFiles,
   toWatchedFolderImports,
 } from '@/services/bookService';
+import { getWatchedFolderGroupName } from '@/services/watchedFolderGroups';
 import { debounce } from '@/utils/debounce';
 import { createSerialRunner, runWithConcurrency } from '@/utils/concurrency';
 import { createThrottledCheckpoint } from '@/utils/checkpoint';
@@ -31,7 +32,7 @@ import { navigateToLibrary, navigateToReader } from '@/utils/nav';
 import { splitLibraryOpenIds } from '@/utils/audiobook';
 import { listFormater, markBookDeleted } from '@/utils/book';
 import { BookFileNotFoundError, getImportErrorMessage, ImportError } from '@/services/errors';
-import { ingestFile } from '@/services/ingestService';
+import { ingestFile, queueBookUpload } from '@/services/ingestService';
 import { saveBookMetadataEdit } from '@/services/bookMetadataEdit';
 import { eventDispatcher } from '@/utils/event';
 import { transferManager } from '@/services/transferManager';
@@ -151,6 +152,12 @@ import ImportFromFolderDialog, {
   ImportFromFolderResult,
 } from './components/ImportFromFolderDialog';
 import WebSourcesDialog from './components/WebSourcesDialog';
+import {
+  findNovel,
+  saveNovelUpdate,
+  withNovelPrefix,
+  type NovelUpdate,
+} from '@/services/novel/novelUpdate';
 import ImportNovelDialog from './components/ImportNovelDialog';
 import ImportPastedTextDialog from './components/ImportPastedTextDialog';
 import NowPlayingBar from './components/NowPlayingBar';
@@ -760,6 +767,12 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
   const handleAddFeedSubmit = async (url: string) => {
     const parsed = await fetchAndParseFeed(url);
     const book = createFeedBook(url, parsed);
+    const groupId = getImportTargetGroupId();
+    if (groupId) {
+      book.groupId = groupId;
+      book.groupName = getGroupName(groupId);
+      book.groupUpdatedAt = book.updatedAt;
+    }
     if (appService) {
       book.coverImageUrl = await ensureFeedBookCover(appService, book);
     }
@@ -1136,7 +1149,14 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
           resolvedGroupName = selectedFile.groupName;
           resolvedGroupId = resolvedGroupName ? getGroupId(resolvedGroupName) : '';
         } else if (resolvedGroupId === undefined && path && basePath) {
-          resolvedGroupName = getFolderImportGroupName(path, basePath, options.parentGroupPath);
+          resolvedGroupName =
+            options.parentGroupPath !== undefined
+              ? getFolderImportGroupName(path, basePath, options.parentGroupPath)
+              : getWatchedFolderGroupName(
+                  path,
+                  basePath,
+                  useSettingsStore.getState().settings.autoImportFolderGroups,
+                );
           resolvedGroupId = resolvedGroupName ? getGroupId(resolvedGroupName) : '';
         }
         // Read settings from the store at call-time rather than the
@@ -1310,14 +1330,10 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
   // Local-folder counterpart of useLibraryFileSync: re-scan the folders the
   // user opted into auto-import (a subset of externalLibraryFolders, chosen
   // per-folder in the Import-from-Folder dialog) and import newly-added books
-  // on library open and app focus. Desktop + Android only (iOS security-scoped
-  // bookmarks are out of scope).
+  // on library open and app focus. On iOS the native bridge has restored access
+  // to them by then (FolderBookmarkStore in NativeBridgePlugin.swift).
   useAutoImportFolders({
-    enabled:
-      (settings.autoImportFolders?.length ?? 0) > 0 &&
-      libraryLoaded &&
-      isTauriAppPlatform() &&
-      !appService?.isIOSApp,
+    enabled: (settings.autoImportFolders?.length ?? 0) > 0 && libraryLoaded && isTauriAppPlatform(),
     folders: settings.autoImportFolders ?? [],
     scanAndImport: autoImportFromWatchedFolders,
   });
@@ -1511,13 +1527,29 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
     await importBooks([{ file: book.file }], searchParams?.get('group') || '');
   };
 
-  // The dialog fetches the chapter list and assembles the EPUB itself
-  // (with its own progress/cancel UI) — from here on the built file takes
-  // exactly the local-file import path, same as a clipped page.
-  const handleImportNovelFile = async (file: File) => {
+  const handleImportNovelFile = async (file: File, update?: NovelUpdate) => {
     setIsSelectMode(false);
     const groupId = searchParams?.get('group') || '';
-    await importBooks([{ file }], groupId);
+    if (!update) return (await importBooks([{ file }], groupId)).importedCount > 0;
+    if (!appService) return false;
+    return enqueueImportRun(async () => {
+      setLoading(true);
+      try {
+        const rows = await saveNovelUpdate(
+          appService,
+          () => useLibraryStore.getState().library,
+          file,
+          update,
+        );
+        if (!rows) return false;
+        await updateBooks(envConfig, rows, { skipSave: true });
+        if (user) queueBookUpload(rows[0]!, useSettingsStore.getState().settings);
+        pushLibrary();
+        return true;
+      } finally {
+        setLoading(false);
+      }
+    });
   };
 
   const handleImportPastedText = async (file: File) => {
@@ -1859,6 +1891,8 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
     if (!enabled) delete minSizes[folder];
     else if (minSizeKB !== undefined) minSizes[folder] = minSizeKB;
     const minSizeChanged = minSizes[folder] !== liveSettings.autoImportFolderMinSizes?.[folder];
+    const groups = { ...liveSettings.autoImportFolderGroups };
+    if (!enabled) delete groups[folder];
     if (
       enabled === present &&
       flattenWanted === flattenPresent &&
@@ -1882,6 +1916,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
       autoImportFlattenFolders: nextFlatten,
       autoImportFolderFormats: formats,
       autoImportFolderMinSizes: minSizes,
+      autoImportFolderGroups: groups,
     };
     setSettings(nextSettings);
     try {
@@ -2351,7 +2386,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
               />
             </div>
           )}
-          <BookshelvesDialog />
+          <BookshelvesDialog onShowCatalogs={handleShowOPDSDialog} />
           {showBookshelf && (
             <div aria-label={_('Your Bookshelf')} className='flex min-h-0 grow flex-col'>
               <div
@@ -2534,6 +2569,12 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
         isOpen={showImportNovel}
         onClose={() => setShowImportNovel(false)}
         onImport={handleImportNovelFile}
+        readPrevious={async (url, chapters, use) => {
+          const book = findNovel(useLibraryStore.getState().library, url);
+          if (!appService || !book) return;
+          const hash = book.hash;
+          return withNovelPrefix(appService, book, url, chapters, (prefix) => use(prefix, hash));
+        }}
       />
       <ImportPastedTextDialog
         isOpen={showImportPastedText}

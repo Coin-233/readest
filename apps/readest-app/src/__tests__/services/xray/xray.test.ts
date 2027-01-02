@@ -51,7 +51,9 @@ vi.mock('@/store/bookDataStore', () => ({
 }));
 vi.mock('@/store/readerStore', () => ({
   useReaderStore: {
+    subscribe: () => () => {},
     getState: () => ({
+      viewStates: { 'other-1': {} },
       getViewSettings: () => ({
         translateTargetLang: h.targetLang,
         xraySpoilerFree: h.spoilerFree,
@@ -61,6 +63,11 @@ vi.mock('@/store/readerStore', () => ({
   },
 }));
 
+import { HlcGenerator } from '@/libs/crdt';
+import { createBookshelf, defaultBookshelves } from '@/services/bookshelves/definitions';
+import { applyBookshelfDraft } from '@/services/bookshelves/state';
+import { useLibraryStore } from '@/store/libraryStore';
+import { useSettingsStore } from '@/store/settingsStore';
 import { migrate } from '@/services/database/migrate';
 import { getMigrations } from '@/services/database/migrations';
 import { NodeDatabaseService } from '@/services/database/nodeDatabaseService';
@@ -70,8 +77,10 @@ import { extractXRay, groundXRay } from '@/services/xray/extract';
 import { estimateTokens } from '@/services/xray/tokens';
 import { XRay } from '@/services/xray/snapshot';
 import { cfiOfMention, countMentions, findMentions } from '@/services/xray/mentions';
+import { getDisplayXRay } from '@/services/xray/shelves';
 import { __resetXRayStoreForTests } from '@/services/xray/store';
 import {
+  __resetXRaySeriesForTests,
   clearBookXRay,
   countBookMentions,
   endQuoteVisit,
@@ -932,6 +941,76 @@ describe('updateXRay', () => {
     return { book, primary, setContextOptions };
   };
 
+  it('shows shelf entries only outside Spoiler-Free and keeps them out of the receiving book', async () => {
+    await openAlice();
+    onTestFinished(__resetXRaySeriesForTests);
+    h.location = pageAt(4);
+    h.generateChatText.mockResolvedValue(reply(entity('Alice', 'Alice was beginning')));
+    await updateXRay(BOOK);
+    const { settings } = useSettingsStore.getState();
+    const { visibleLibrary } = useLibraryStore.getState();
+    onTestFinished(() => {
+      useSettingsStore.setState({ settings });
+      useLibraryStore.setState({ visibleLibrary });
+    });
+    const base = defaultBookshelves({});
+    const shelf = { ...createBookshelf('Carroll'), shareXRay: true };
+    shelf.filters.children.push({
+      type: 'rule',
+      field: 'created',
+      kind: 'date',
+      operator: 'withinLast',
+      value: 1,
+      unit: 'days',
+    });
+    const clock = new HlcGenerator('test');
+    const { state } = applyBookshelfDraft({ rows: {} }, base, [...base, shelf], {
+      userId: '',
+      deviceId: 'test',
+      next: () => clock.next(),
+    });
+    useSettingsStore.setState({ settings: { ...settings, bookshelves: state } });
+    const midnight = Date.UTC(2026, 11, 28);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(midnight - 1);
+    onTestFinished(() => now.mockRestore());
+    const alice = {
+      hash: 'hash',
+      format: 'EPUB' as const,
+      title: 'Alice in Wonderland',
+      author: 'Lewis Carroll',
+      createdAt: Date.UTC(2026, 11, 26),
+      updatedAt: 1,
+    };
+    const other = {
+      ...alice,
+      hash: 'other',
+      title: 'Through the Looking-Glass',
+      createdAt: midnight - 1,
+    };
+    useLibraryStore.setState({ visibleLibrary: [alice, other] });
+    const shared = () => getDisplayXRay('other-1');
+    expect(await shared()).toBeNull();
+    h.spoilerFree = false;
+    expect((await shared())?.find('Alice')?.quotes).toEqual([]);
+    const unchanged = shared();
+    useLibraryStore.setState({ visibleLibrary: [other, { ...alice, updatedAt: 2 }] });
+    expect((await unchanged)?.find('Alice')?.quotes).toEqual([]);
+    const removed = shared();
+    useLibraryStore.setState({ visibleLibrary: [other] });
+    expect(await removed).toBeNull();
+    useLibraryStore.setState({ visibleLibrary: [alice, other] });
+    const pending = shared();
+    expect(await getDisplayXRay('other-1', [])).toBeNull();
+    expect(await pending).toBeNull();
+    const overnight = shared();
+    now.mockReturnValue(midnight);
+    expect(await overnight).toBeNull();
+    now.mockReturnValue(midnight - 1);
+    expect(await getBookXRay('other-1')).toBeNull();
+    h.spoilerFree = true;
+    expect(await shared()).toBeNull();
+  });
+
   it.each(['opt out', 'disable', 'delete'])('stops a split retry after %s', async (change) => {
     const { primary, setContextOptions } = await openAlice();
     setContextOptions({ xrayFallback: true });
@@ -1167,6 +1246,103 @@ describe('updateXRay', () => {
     __resetXRayStoreForTests();
     h.location = pageAt(1);
     expect((await getBookXRay(BOOK))!.entities.map(({ name }) => name)).toEqual(['Anna']);
+  });
+
+  // Batches are long: gone back into one, the reader missed all they had read of it.
+  describe('with the page in the middle of a batch', () => {
+    const quoted = (text: string) => ({ quotes: [{ passage: 0, text }] });
+    const MET = 'Anna met Boris in Kazan.';
+    const BETRAYED = 'Boris betrayed Anna at sea.';
+    beforeEach(async () => {
+      h.generateChatText.mockResolvedValueOnce(
+        JSON.stringify({
+          entities: [
+            { ...entity('Anna', MET, 0, ['the traitor']), gender: 'female' },
+            // Named only later: the sentence quoted doesn't say who it is about.
+            entity('Count Orlov', MET, 0, ['the Count']),
+            entity('Boris', BETRAYED),
+          ],
+          relationships: [
+            { source: 'Anna', target: 'Boris', type: 'met', ...quoted(MET) },
+            { source: 'Anna', target: 'Count Orlov', type: 'daughter of', ...quoted(MET) },
+            { source: 'Boris', target: 'Anna', type: 'betrayed', ...quoted(BETRAYED) },
+            // Each tells what was not read: who else there is, and what comes of it.
+            { source: 'Anna', target: 'Boris', type: 'rival of the Count', ...quoted(MET) },
+            {
+              source: 'Anna',
+              target: 'Boris',
+              type: 'victim of',
+              quotes: [...quoted(MET).quotes, ...quoted(BETRAYED).quotes],
+            },
+          ],
+          events: [
+            { summary: 'They meet', ...quoted(MET) },
+            // Its quote doesn't name her, but she is shown from this batch.
+            { summary: 'Anna arrives', ...quoted('in Kazan.') },
+            { summary: 'Count Orlov meets Boris', ...quoted(MET) },
+            { summary: 'The Count looks on', ...quoted(MET) },
+            {
+              summary: 'A meeting ends badly',
+              quotes: [...quoted(MET).quotes, ...quoted(BETRAYED).quotes],
+            },
+            { summary: 'He betrays her', ...quoted(BETRAYED) },
+          ],
+        }),
+      );
+      h.location = pageAt(2);
+      await updateXRay(BOOK);
+    });
+
+    it('shows what is quoted from before the page, without what the whole batch says', async () => {
+      h.location = pageAt(1);
+      const xray = (await getBookXRay(BOOK))!;
+      expect(xray.entities).toEqual([
+        {
+          name: 'Anna',
+          type: 'character',
+          aliases: [],
+          description: '',
+          // Not shown: it chooses a voice, and the AI is asked for one that is missing.
+          gender: 'female',
+          facts: [],
+          quotes: [{ text: MET, cfi: pageAt(0) }],
+        },
+      ]);
+      expect(xray.relationships.map(({ type }) => type)).toEqual(['met']);
+      expect(xray.events.map(({ summary }) => summary)).toEqual(['They meet', 'Anna arrives']);
+    });
+
+    it('shows more as the reader reads on, all of it past the end, and less again back', async () => {
+      const names = async () => (await getBookXRay(BOOK))?.entities.map(({ name }) => name);
+      h.location = pageAt(1, 100);
+      expect(await names()).toEqual(['Anna', 'Boris']);
+      h.location = pageAt(2);
+      expect(await names()).toEqual(['Anna', 'Count Orlov', 'Boris']);
+      expect((await getBookXRay(BOOK))!.find('the traitor')?.description).toBe('Anna description');
+      h.location = pageAt(1);
+      expect(await names()).toEqual(['Anna']);
+      // A location is the page's range: what it starts with is not before it.
+      h.location = 'epubcfi(/6/2!/4/2,/1:0,/1:50)';
+      expect(await getBookXRay(BOOK)).toBeNull();
+    });
+  });
+
+  // Gone back to before the X-Ray, the tab is empty and Update had no effect to see.
+  it('says when Update finds nothing to read up to the page', async () => {
+    const update = () => useXRayStore.getState().updates['hash'];
+    h.generateChatText.mockResolvedValueOnce(reply(entity('Anna', 'Anna met Boris in Kazan.')));
+    h.location = pageAt(1);
+    await updateXRay(BOOK);
+    expect(update()).toEqual({ running: false });
+
+    h.location = pageAt(0);
+    expect(await getBookXRay(BOOK)).toBeNull();
+    await updateXRay(BOOK);
+    expect(h.generateChatText).toHaveBeenCalledTimes(1);
+    expect(update()).toEqual({ running: false, nothingNewAt: pageAt(0) });
+    // Reading on while reading says nothing: the reader didn't ask.
+    await updateXRay(BOOK, { wholeBatches: true });
+    expect(update()).toEqual({ running: false });
   });
 
   it('leaves a partial batch for later while reading', async () => {

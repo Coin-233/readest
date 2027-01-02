@@ -42,6 +42,13 @@ interface MDXInstance {
   meta: MDXMeta;
   header: MDXHeader;
   lookupAll(word: string): MDXLookupResult[] | Promise<MDXLookupResult[]>;
+  /** The blocks the sorted headwords are stored in, over a thousand in each. */
+  keyInfoList: { firstKey: string; keyBlockInfoIndex: number }[];
+  lookupPartialKeyBlockListByKeyInfoId(
+    index: number,
+  ): { keyText: string }[] | Promise<{ keyText: string }[]>;
+  /** A headword as the file sorts it: without case, spaces and punctuation. */
+  strip(key: string): string;
 }
 
 interface MDDInstance {
@@ -669,8 +676,9 @@ export const createMdictProvider = ({
         // Follow MDict `@@@LINK=<target>` content-level redirects: the
         // looked-up entry's "definition" is sometimes just the literal
         // string `@@@LINK=question` pointing at the canonical headword.
-        // Capped at 5 hops so a malformed cycle can't deadlock the
-        // lookup; whatever we have at the limit is rendered as-is.
+        // Each target is followed once: two spellings that count as the same
+        // word, such as two codes of one kanji, are found together, and the one
+        // that redirects leads back to both.
         //
         // Detection is intentionally loose. Real-world variants we have seen:
         //   `@@@LINK=question`              plain
@@ -693,17 +701,22 @@ export const createMdictProvider = ({
           return target || null;
         };
 
-        const readEntries = async (key: string, hops: number): Promise<MDXLookupResult[]> => {
+        const followed = new Set<string>();
+        const readEntries = async (key: string): Promise<MDXLookupResult[]> => {
           const entries: MDXLookupResult[] = [];
           for (const entry of await mdx!.lookupAll(key)) {
             if (ctx.signal.aborted) break;
-            const target = hops > 0 ? extractRedirect(entry.definition) : null;
-            entries.push(...(target ? await readEntries(target, hops - 1) : [entry]));
+            const target = extractRedirect(entry.definition);
+            if (!target) entries.push(entry);
+            else if (!followed.has(target)) {
+              followed.add(target);
+              entries.push(...(await readEntries(target)));
+            }
           }
           return entries;
         };
         // Redirects can lead to the same entry more than once.
-        const entries = (await readEntries(word, 5)).filter(
+        const entries = (await readEntries(word)).filter(
           ({ definition }, i, all) =>
             definition && all.findIndex((other) => other.definition === definition) === i,
         );
@@ -826,6 +839,20 @@ export const createMdictProvider = ({
           message: (err as Error).message,
         };
       }
+    },
+    async headwordsNear(word) {
+      await initOnce();
+      const { keyInfoList } = mdx!;
+      const key = mdx!.strip(word);
+      const after = keyInfoList.findIndex(({ firstKey }) => mdx!.strip(firstKey) > key);
+      const index = (after < 0 ? keyInfoList.length : after) - 1;
+      // The word can belong at the edge of its block, so read the ones around it too.
+      const blocks = await Promise.all(
+        keyInfoList
+          .slice(Math.max(0, index - 1), index + 2)
+          .map((block) => mdx!.lookupPartialKeyBlockListByKeyInfoId(block.keyBlockInfoIndex)),
+      );
+      return blocks.flat().map(({ keyText }) => keyText);
     },
     dispose() {
       for (const url of trackedUrls) {

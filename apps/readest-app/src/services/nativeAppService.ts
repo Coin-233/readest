@@ -66,6 +66,7 @@ import {
   COVER_THUMBNAIL_CACHE_DIR,
   COVER_THUMBNAIL_READY_EVENT,
   getCoverThumbnailFilename,
+  getCoverThumbnailHash,
   type CoverThumbnailRequest,
   type CoverThumbnailReadyPayload,
 } from './coverThumbnailService';
@@ -88,6 +89,7 @@ declare global {
     __READEST_NO_BROWSER?: boolean;
     __READEST_NO_KEYBOARD?: boolean;
     __READEST_COVER_THUMBNAILS_ONLY?: boolean;
+    __READEST_SLEEP_COVER?: boolean;
     __READEST_UPDATER_DISABLED?: boolean;
     /** On an e-reader (Readest Lite): its package's key in the update manifests, as "kobo". */
     __READEST_PACKAGE?: string;
@@ -479,7 +481,7 @@ export const nativeFileSystem: FileSystem = {
     path: string,
     base: BaseDir,
     content: string | ArrayBuffer | File,
-    options?: { atomic?: boolean },
+    options?: { atomic?: boolean; remakeDir?: boolean },
   ) {
     const dst = this.resolvePath(path, base);
     const fileOptions = dst.baseDir ? { baseDir: dst.baseDir } : undefined;
@@ -490,7 +492,18 @@ export const nativeFileSystem: FileSystem = {
           // The plugin truncates the file in place, which a power cut can leave
           // empty; the command writes a synced temp file and renames it over.
           const target = await join(await this.getPrefix(base), path);
-          return invoke('write_file_atomic', { path: target, contents: content });
+          const write = () =>
+            invoke<void>('write_file_atomic', { path: target, contents: content });
+          if (!options.remakeDir) return write();
+          try {
+            return await write();
+          } catch {
+            // Importing a newer version of a book in another window removes the
+            // folder, which this window still takes for there. Only the folder
+            // itself: those above it are missing when its drive is unplugged.
+            await this.createDir(getDirPath(path), base).catch(() => {});
+            return write();
+          }
         }
         return writeTextFile(dst.fp, content, fileOptions);
       }
@@ -564,7 +577,7 @@ export const nativeFileSystem: FileSystem = {
       }
     }
   },
-  async readDir(path: string, base: BaseDir, extensions?: string[]) {
+  async readDir(path: string, base: BaseDir, extensions?: string[], followLinks?: boolean) {
     const { fp, baseDir } = this.resolvePath(path, base);
 
     const getRelativePath = (filePath: string, basePath: string): string => {
@@ -587,16 +600,14 @@ export const nativeFileSystem: FileSystem = {
     // filter — callers that pass it must still tolerate extra entries.
     try {
       const dir = baseDir ? [await this.getPrefix(base), path].filter(Boolean).join('/') : fp;
-      const files = await invoke<{ path: string; size: number }[]>('read_dir', {
+      const files = await invoke<FileItem[]>('read_dir', {
         path: dir,
         recursive: true,
         extensions: extensions?.length ? extensions : ['*'],
+        followLinks,
       });
 
-      return files.map((file) => ({
-        path: getRelativePath(file.path, dir),
-        size: file.size,
-      }));
+      return files.map((file) => ({ ...file, path: getRelativePath(file.path, dir) }));
     } catch (e) {
       console.error('Rust read_dir failed, falling back to JS recursion', e);
     }
@@ -690,6 +701,8 @@ export class NativeAppService extends BaseAppService {
   override hasOrientationLock =
     (OS_TYPE === 'ios' && getOSPlatform() === 'ios') || OS_TYPE === 'android';
   override hasScreenBrightness = OS_TYPE === 'ios' || OS_TYPE === 'android';
+  // Set by Readest Lite on a Kobo.
+  override hasSleepCover = Boolean(window.__READEST_SLEEP_COVER);
   override hasAmbientLightSensor = false;
   override hasIAP = OS_TYPE === 'ios' || (OS_TYPE === 'android' && DIST_CHANNEL === 'playstore');
   // CustomizeRootDir has a blocker on macOS App Store builds due to Security Scoped Resource restrictions.
@@ -871,8 +884,28 @@ export class NativeAppService extends BaseAppService {
   // thumbnail from an earlier session shows from the first render without
   // listing the cache (#8223); a missing one fails to load and is requested.
   override getCoverThumbnailUrl(book: Book): string | null {
-    if (!this.coverThumbnailDir || !book.coverImageUrl) return null;
+    if (!this.coverThumbnailDir || !book.coverImageUrl || book.coverImageUrl === '_blank') {
+      return null;
+    }
     return convertFileSrc(`${this.coverThumbnailDir}/${getCoverThumbnailFilename(book)}`);
+  }
+
+  // Shelves show a cover's thumbnail, so a removed cover takes it along, and one
+  // made before the book had a cover hash: a removal can clear the hash (#10260).
+  override async updateCoverImage(book: Book, imageUrl?: string, imageFile?: string) {
+    try {
+      await super.updateCoverImage(book, imageUrl, imageFile);
+    } finally {
+      if (imageUrl === '_blank') {
+        for (const named of [book, { ...book, coverHash: null }]) {
+          const thumbnail = `${COVER_THUMBNAIL_CACHE_DIR}/${getCoverThumbnailFilename(named)}`;
+          await this.fs.removeFile(thumbnail, 'Cache').catch(() => {});
+        }
+        useLibraryStore
+          .getState()
+          .setBookCoverThumbnail(book.hash, getCoverThumbnailHash(book), null);
+      }
+    }
   }
 
   private async submitCoverThumbnailRequests(covers: CoverThumbnailRequest[]) {

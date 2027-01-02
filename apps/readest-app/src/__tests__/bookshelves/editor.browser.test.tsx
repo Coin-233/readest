@@ -1,10 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as renderBare,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { page, userEvent } from 'vitest/browser';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useLibraryStore } from '@/store/libraryStore';
 import { DEFAULT_SYSTEM_SETTINGS as partialSettings } from '@/services/constants';
 import type { SystemSettings } from '@/types/settings';
+import { DropdownProvider } from '@/context/DropdownContext';
+import { HlcGenerator } from '@/libs/crdt';
+import { createOPDSBookshelf, defaultBookshelves } from '@/services/bookshelves/definitions';
+import { applyBookshelfDraft } from '@/services/bookshelves/state';
 import { eventDispatcher } from '@/utils/event';
 const DEFAULT_SYSTEM_SETTINGS = partialSettings as SystemSettings;
 const saveDraft = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
@@ -40,6 +52,11 @@ vi.mock('@/store/deviceStore', () => ({
 vi.mock('@tauri-apps/plugin-haptics', () => ({ impactFeedback: vi.fn() }));
 const { default: BookshelvesDialog } = await import('@/app/library/components/BookshelvesDialog');
 await import('@/styles/globals.css');
+const render = (ui: React.ReactElement) => renderBare(ui, { wrapper: DropdownProvider });
+const addBookshelf = async () => {
+  await userEvent.click(screen.getByRole('button', { name: 'Add bookshelf' }));
+  await userEvent.click(screen.getByRole('menuitem', { name: /^New bookshelf/ }));
+};
 beforeEach(() => {
   localStorage.removeItem('lastBookshelfTab');
   saveDraft.mockReset().mockResolvedValue(undefined);
@@ -84,8 +101,8 @@ describe('bookshelf editor responsive layout', () => {
         await act(async () => {
           await eventDispatcher.dispatch('show-bookshelves');
         });
-        fireEvent.click(getByRole('button', { name: 'Add bookshelf' }));
-        fireEvent.click(getByRole('button', { name: 'Add bookshelf' }));
+        await addBookshelf();
+        await addBookshelf();
         const tabs = getByRole('group', { name: 'Bookshelves' });
         const expectCenteredRows = () => {
           const rows = new Map<number, DOMRect[]>();
@@ -131,6 +148,61 @@ describe('bookshelf editor responsive layout', () => {
     fireEvent.click(getByRole('button', { name: /^Audiobooks/ }));
     await waitFor(() => expect(title.textContent).toBe('Audiobooks'));
   });
+
+  // Framed like the others, it couldn't be told apart on a phone (#10341).
+  it('frames only the selected shelf on e-ink', async () => {
+    await page.viewport(393, 900);
+    document.documentElement.setAttribute('data-eink', 'true');
+    const { getByRole } = render(<BookshelvesDialog />);
+    await act(async () => {
+      await eventDispatcher.dispatch('show-bookshelves');
+    });
+    const framed = () =>
+      Array.from(document.querySelectorAll('[data-bookshelf-tab]'))
+        .filter((tab) => {
+          const { borderTopWidth, borderTopColor } = getComputedStyle(tab.parentElement!);
+          return borderTopWidth !== '0px' && borderTopColor !== 'rgba(0, 0, 0, 0)';
+        })
+        .map((tab) => tab.textContent);
+
+    fireEvent.click(getByRole('button', { name: /^Audiobooks/ }));
+    expect(framed()).toEqual(['Audiobooks']);
+    fireEvent.click(getByRole('button', { name: 'Default' }));
+    expect(framed()).toEqual(['Default']);
+  });
+
+  for (const dir of ['ltr', 'rtl']) {
+    it(`keeps the Catalog label whole beside a long catalog name in ${dir}`, async () => {
+      await page.viewport(393, 900);
+      document.documentElement.dir = dir;
+      const { settings } = useSettingsStore.getState();
+      const catalogName = 'Standard Ebooks - Newest Standard Ebooks and Everything After';
+      const shelf = createOPDSBookshelf('New arrivals', {
+        url: 'https://books.example/opds/new',
+        title: 'Newest books',
+        catalogName,
+      });
+      const base = defaultBookshelves(settings);
+      const clock = new HlcGenerator('opds');
+      const { state } = applyBookshelfDraft({ rows: {} }, base, [...base, shelf], {
+        userId: '',
+        deviceId: 'opds',
+        next: () => clock.next(),
+      });
+      useSettingsStore.setState({ settings: { ...settings, bookshelves: state } });
+      const { getByRole, getByText } = render(<BookshelvesDialog />);
+      await act(async () => {
+        await eventDispatcher.dispatch('show-bookshelves');
+      });
+      fireEvent.click(getByRole('button', { name: 'New arrivals' }));
+      const label = getByText('Catalog');
+      expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
+      // On its own line, as the list's name below it.
+      expect(getByText(catalogName).getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        label.getBoundingClientRect().bottom,
+      );
+    });
+  }
 
   it('previews skeuomorphic covers for books and groups using the shelf setting', async () => {
     await page.viewport(1440, 900);
@@ -464,7 +536,7 @@ describe('bookshelf editor responsive layout', () => {
     await page.viewport(1100, 900);
     await waitFor(() => expect(defaultTab.getBoundingClientRect().width).toBeGreaterThan(44));
     for (let i = 0; i < 4; i++) {
-      await userEvent.click(getByRole('button', { name: 'Add bookshelf' }));
+      await addBookshelf();
     }
     await waitFor(() => expect(defaultTab.getBoundingClientRect().width).toBe(44));
     await page.viewport(2000, 900);
@@ -528,7 +600,7 @@ describe('bookshelf editor responsive layout', () => {
       await act(async () => {
         await eventDispatcher.dispatch('show-bookshelves');
       });
-      await userEvent.click(getByRole('button', { name: 'Add bookshelf' }));
+      await addBookshelf();
       await waitFor(() => expect(saveDraft).toHaveBeenCalledOnce());
       const settingsPane = getByRole('region', { name: 'Bookshelf settings' });
       expect(getByLabelText('Hide covers').getBoundingClientRect().top).toBeGreaterThan(
@@ -641,7 +713,7 @@ describe('bookshelf editor responsive layout', () => {
     fireEvent.click(getByRole('button', { name: 'Rename bookshelf' }));
     fireEvent.change(getByLabelText('Bookshelf name'), { target: { value: 'A' } });
     fireEvent.keyDown(getByLabelText('Bookshelf name'), { key: 'Enter' });
-    fireEvent.click(getByRole('button', { name: 'Add bookshelf' }));
+    await addBookshelf();
     fireEvent.click(getByRole('button', { name: 'Rename bookshelf' }));
     fireEvent.change(getByLabelText('Bookshelf name'), { target: { value: 'B' } });
     fireEvent.keyDown(getByLabelText('Bookshelf name'), { key: 'Enter' });
@@ -865,7 +937,7 @@ describe('bookshelf editor responsive layout', () => {
       });
       fireEvent.click(getByLabelText('Enabled'));
       fireEvent.click(getByLabelText(/^Exclusive/));
-      fireEvent.click(getByRole('button', { name: 'Add bookshelf' }));
+      await addBookshelf();
       fireEvent.click(getByRole('button', { name: 'Rename bookshelf' }));
       fireEvent.change(getByLabelText('Bookshelf name'), { target: { value: 'My shelf' } });
       fireEvent.keyDown(getByLabelText('Bookshelf name'), { key: 'Enter' });

@@ -684,7 +684,9 @@ Escape in the open picker must close only the picker. `Dialog` listens for
 Escape on its `<dialog>` element natively, which runs before any React
 `onKeyDown` on the select, so `SettingsSelect` stops the key with a native
 listener while the picker is `:open`. `Dialog` also leaves that Escape to any
-other `<select>` inside it, such as a full-width list of titles.
+other `<select>` inside it, such as a full-width list of titles. `Dropdown`
+does this for its menu; a menu or popover without it uses `useCloseOnEscape`,
+which also takes Back.
 
 > **Why so many `!` overrides?** daisyui's `.select` and `.input` apply
 > `border-width: 1px` + `border-color` (base-content/20 at rest, `var(--color-base-content)` on
@@ -765,6 +767,11 @@ For dictionary lookups, annotation editors, and other anchored overlays. Uses th
 - **Surface**: `bg-base-100`, `rounded-lg`, soft shadow (eink removes shadow).
 - **Triangle**: pointer toward the anchor; eink has special triangle classes.
 - **Padding**: `p-3` to `p-4` for content.
+- **A panel opened from a popup** (the selection toolbar's More): 8px past the popup, away
+  from the text, when all of it fits there; otherwise on the side that shows most of it,
+  over the text included. It never leaves the book's cell, and covers the popup only in a
+  cell too short for a row on either side. Escape, Back and the button that opened it
+  close it before the popup; a tap outside closes both. Over the popup it hides that button.
 
 #### Sheet (mobile bottom)
 
@@ -797,13 +804,28 @@ never two on the same screen (#5296):
 - **With the phone footer** (a phone, a tablet held upright, a window under 640px): the
   footer's Color and Font & Layout panels. There is no Aa button.
 
-A PDF or a comic follows none of the text settings: its menu has the theme settings alone,
-and its phone footer has no Font & Layout tab.
+A PDF or a comic follows none of the text settings, and its phone footer has no Font &
+Layout tab. The colors of its pages, Contrast and Apply Theme Colors, are with the theme
+settings, not in the View menu, which keeps the zoom and the page modes (#10217).
 
 The two panels together hold every setting of the menu. Add a setting to both in the
-same change: a text setting goes in `TextSettings`, which both show, and a theme setting
-in `AppearancePanel` and `ColorPanel`. `footer-appearance-parity.test.tsx` checks it.
+same change: a text setting goes in `TextSettings` and a page color in `PageColorSettings`,
+which both show, and a theme setting in `AppearancePanel` and `ColorPanel`.
+`footer-appearance-parity.test.tsx` checks it.
 The panels may hold more, such as the screen brightness.
+
+**Sliders here are the shared `Slider`**: the soft pill, with the value or an icon in its
+knob and a small and a large end. Brightness, reading progress and the text settings look
+the same in the menu and in the panels. No thin track with a dark fill, and no round − and +
+buttons beside it: that is Material's slider, not ours. With `stepEnds`, a tap on an end
+moves one step. Two share a row only where the words at their ends have room.
+
+#### Search fields
+
+Use `SearchInput`. It has the app's round clear button instead of the browser's,
+a blue cross in Chromium, and clearing keeps the focus in the field.
+`src/__tests__/components/search-clear-button.test.ts` names any field that still
+shows the browser's button.
 
 #### Toast
 
@@ -921,6 +943,8 @@ prefixes.
 - Esc to dismiss: `<Dialog>` and `<Popup>` handle this.
 - Arrow keys for grouped controls (radio-like tab strips, sortable lists). dnd-kit's
   `KeyboardSensor` is wired for sortable lists.
+  A `role='radiogroup'` of buttons takes `handleRadioGroupKeyDown` as its `onKeyDownCapture`
+  and `getRadioTabIndex` for its options, both from `src/utils/radioGroup.ts`.
 
 ---
 

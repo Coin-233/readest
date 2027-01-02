@@ -88,6 +88,24 @@ export interface ParseSSMLMarksOptions {
   declaredDocLang?: string;
 }
 
+// The text between the tags, for counting only (never rendered). Joined without
+// a space so a word cut by an inline tag stays one word.
+const textOutsideLanguageBlocks = (ssml: string) =>
+  unescapeXMLText(
+    removeLanguageBlocks(ssml, () => false)
+      .split(/<[^>]*>/)
+      .join(''),
+  );
+
+// A number says nothing about its language, and Word saves each one in a Chinese
+// text as <span lang="EN-US">86</span>. Drop a language scope without a letter
+// when there are words around it, so the number is read with them. Without them
+// it can be the translation of a number.
+const unwrapNumbers = (ssml: string) =>
+  /\p{L}/u.test(textOutsideLanguageBlocks(ssml))
+    ? ssml.replace(/<lang\b[^>]*[^>/]>((?:[^<&\p{L}]|&\w+;|<(?!\/?lang\b)[^>]*>)*)<\/lang>/gu, '$1')
+    : ssml;
+
 export const parseSSMLLang = (
   ssml: string,
   primaryLang?: string,
@@ -130,13 +148,7 @@ export const parseSSMLLang = (
   ) {
     lang = options.sectionLang;
   }
-  // The text between the tags, for counting only (never rendered). Joined
-  // without a space so a word cut by an inline tag stays one word.
-  const text = unescapeXMLText(
-    removeLanguageBlocks(ssml, () => false)
-      .split(/<[^>]*>/)
-      .join(''),
-  );
+  const text = textOutsideLanguageBlocks(ssml);
   if (options?.autoDetectLang) {
     return detectSpeechLang(text, lang);
   }
@@ -160,7 +172,7 @@ export const parseSSMLMarks = (
   options?: ParseSSMLMarksOptions,
 ) => {
   const defaultLang = parseSSMLLang(ssml, primaryLang, options) || 'en';
-  ssml = ssml.replace(/<speak[^>]*>/i, '').replace(/<\/speak>/i, '');
+  ssml = unwrapNumbers(ssml.replace(/<speak[^>]*>/i, '').replace(/<\/speak>/i, ''));
 
   let plainText = '';
   const marks: TTSMark[] = [];
@@ -182,6 +194,8 @@ export const parseSSMLMarks = (
   const scopeText = new Map<string, string>();
   const markScopes: string[] = [];
   const markExplicitLang: boolean[] = [];
+  // Whether the text so far ends with that of a mark.
+  let endsInMark = false;
 
   const tagRegex = /<(\/?)(\w+)([^>]*)>|([^<]+)/g;
 
@@ -201,10 +215,13 @@ export const parseSSMLMarks = (
           text,
           language: currentLang,
           ...(currentVoice && { voice: currentVoice }),
+          ...(endsInMark && !/^\s/.test(rawText) && { adjoins: true }),
         });
         markScopes.push(key);
         markExplicitLang.push(explicitLangDepth > 0);
+        endsInMark = true;
       } else {
+        endsInMark = false;
         plainText += cleanTextContent(rawText);
       }
     } else {
@@ -212,6 +229,7 @@ export const parseSSMLMarks = (
       const tagName = match[2];
       const attr = match[3];
 
+      if (tagName === 'mark' || tagName === 'break') endsInMark = false;
       if (tagName === 'mark' && !isEnd) {
         const nameMatch = attr?.match(/name="([^"]+)"/);
         if (nameMatch) {

@@ -175,6 +175,18 @@ describe('RemoteFile.fromNativePath (rangefile query-range scheme)', () => {
     expect(noRangeHeader()).toBe(true);
   });
 
+  it('open() closes the response it only took the size from', async () => {
+    const cancel = vi.fn();
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(new ReadableStream({ cancel }), { headers: { 'X-Total-Size': '7' } }),
+    ) as unknown as typeof fetch;
+    const f = await RemoteFile.fromNativePath(path).open();
+    expect(f.size).toBe(7);
+    // Left open, each one holds a file of the web view, which can have 1024 on Linux.
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
   it('fetchRangePart() carries the range in the query, not a Range header', async () => {
     const f = await RemoteFile.fromNativePath(path).open();
     calls.length = 0;
@@ -245,11 +257,11 @@ describe('RemoteFile chunk cache', () => {
     };
     Object.defineProperty(f, 'size', { value: TOTAL, configurable: true });
 
-    // Seed a chunk: a small read caches [start - 1024, start - 1024 + 131071].
+    // Seed a chunk: a small read caches [start - 1024, start + 131071].
     const seedStart = 200_000;
     await f.slice(seedStart, seedStart + 4096).arrayBuffer();
     const chunkStart = seedStart - 1024;
-    const bufferSize = 1024 * 128;
+    const bufferSize = 1024 * 129;
 
     // Request a window whose last byte sits exactly one past the cached chunk.
     const start = chunkStart + 127_000;

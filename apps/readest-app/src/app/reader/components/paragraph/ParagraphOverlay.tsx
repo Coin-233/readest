@@ -21,7 +21,7 @@ import { getTextSubRange, rangeTextExcludingInert } from '@/services/tts/wordHig
 import { getSectionIndex } from '@/utils/cfi';
 import { isRangeLike } from '@/utils/range';
 import { getHighlightColorHex } from '../../utils/annotatorUtil';
-import { getBaseFontFamily } from '@/utils/style';
+import { getBaseFontFamily, getTextThicknessStyles } from '@/utils/style';
 import { loadShortcuts } from '@/helpers/shortcuts';
 import { matchesShortcut } from '@/utils/shortcutKeys';
 import TTSFollowIndicator, { TtsSyncStatus } from '../tts/TTSFollowIndicator';
@@ -471,6 +471,34 @@ const ParagraphOverlay: React.FC<ParagraphOverlayProps> = ({
     if (!isVisible) return;
     containerRef.current?.focus({ preventScroll: true });
   }, [isVisible]);
+
+  // Long Press to Select Text turned off (#10174). iOS doesn't send this event
+  // for a long press: FoliateViewer turns it off natively there.
+  const isLongPressOff = !!appService?.isMobileApp && !!viewSettings?.disableLongPressSelect;
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!isVisible || !content || !isLongPressOff) return;
+    let pointerType = '';
+    const handlePointerDown = (e: PointerEvent) => {
+      pointerType = e.pointerType;
+    };
+    const handlePointerEnd = () => {
+      pointerType = '';
+    };
+    const handleSelectStart = (e: Event) => {
+      if (pointerType === 'touch') e.preventDefault();
+    };
+    content.addEventListener('pointerdown', handlePointerDown);
+    content.addEventListener('pointerup', handlePointerEnd);
+    content.addEventListener('pointercancel', handlePointerEnd);
+    content.addEventListener('selectstart', handleSelectStart);
+    return () => {
+      content.removeEventListener('pointerdown', handlePointerDown);
+      content.removeEventListener('pointerup', handlePointerEnd);
+      content.removeEventListener('pointercancel', handlePointerEnd);
+      content.removeEventListener('selectstart', handleSelectStart);
+    };
+  }, [isVisible, isLongPressOff]);
 
   // Keydown handler bound to the dialog element. Keeps every key inside the
   // overlay (stopPropagation) so the global shortcut handler never sees it — the
@@ -993,6 +1021,11 @@ const ParagraphOverlay: React.FC<ParagraphOverlayProps> = ({
           .paragraph-content > :last-child {
             margin-block-end: 0;
           }
+
+          ${getTextThicknessStyles(
+            `[data-book-key="${bookKey}"] .paragraph-content`,
+            viewSettings?.textThickness,
+          )}
 
           ::highlight(${TTS_HIGHLIGHT_NAME}) {
             ${ttsHighlightCss}

@@ -62,8 +62,9 @@ vi.mock('@/store/bookDataStore', () => ({
   }),
 }));
 
+const platform = vi.hoisted(() => ({ isMobileApp: false }));
 vi.mock('@/context/EnvContext', () => ({
-  useEnv: () => ({ envConfig: {}, appService: { hasSafeAreaInset: false } }),
+  useEnv: () => ({ envConfig: {}, appService: { hasSafeAreaInset: false, ...platform } }),
 }));
 
 // Highlight colours resolve through the read settings (custom colours first);
@@ -119,7 +120,7 @@ function createMockView(docs: Document[], initialPrimaryIndex: number) {
   const renderer = {
     primaryIndex: initialPrimaryIndex,
     atStart: false,
-    atEnd: false,
+    atLastPage: false,
     getContents: vi.fn(() => contents),
     nextSection: vi.fn(async () => {
       renderer.primaryIndex = Math.min(renderer.primaryIndex + 1, contents.length - 1);
@@ -309,7 +310,7 @@ describe('paragraph mode', () => {
     const doc = createDoc('<p>First</p><p>Last</p>');
     const { view, renderer } = createMockView([doc], 0);
     renderer.atStart = true;
-    renderer.atEnd = true;
+    renderer.atLastPage = true;
     render(<HookHarness view={{ current: view }} />);
     await waitFor(() => expect(hookApi?.paragraphState.currentRange).toBeTruthy());
     if (direction === 'next') {
@@ -659,6 +660,35 @@ describe('paragraph mode', () => {
     expect(dispatchSpy).not.toHaveBeenCalledWith('paragraph-prev', { bookKey: overlayBookKey });
   });
 
+  it('selects nothing under a resting finger while that is off (#10174)', async () => {
+    // Whether the page lets the webview select, as it asks before it does.
+    const selects = async (settings: object, pointerType: string) => {
+      const { container } = await renderVisibleOverlay(vi.fn(), settings);
+      const paragraph = container.querySelector('.paragraph-content')!;
+      const down = new MouseEvent('pointerdown', { bubbles: true });
+      paragraph.dispatchEvent(Object.assign(down, { pointerType }));
+      const start = () => {
+        const event = new Event('selectstart', { bubbles: true, cancelable: true });
+        paragraph.dispatchEvent(event);
+        return !event.defaultPrevented;
+      };
+      const selected = start();
+      // Keys extend from the caret a tap leaves once the finger is up.
+      paragraph.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      expect(start()).toBe(true);
+      cleanup();
+      return selected;
+    };
+    platform.isMobileApp = true;
+    try {
+      expect(await selects({ disableLongPressSelect: true }, 'touch')).toBe(false);
+      expect(await selects({ disableLongPressSelect: true }, 'pen')).toBe(true);
+      expect(await selects({ disableLongPressSelect: false }, 'touch')).toBe(true);
+    } finally {
+      platform.isMobileApp = false;
+    }
+  });
+
   it('reveals the controls on an edge click while Click to Paginate is off (#9582)', async () => {
     const dispatchSpy = vi.spyOn(eventDispatcher, 'dispatch');
     const { container } = await renderVisibleOverlay(vi.fn(), { disableClick: true });
@@ -864,10 +894,14 @@ describe('paragraph mode display settings (#5246)', () => {
     defaultFontSize: 20,
     lineHeight: 1.6,
     fontWeight: 400,
+    textThickness: 4,
   } as never;
 
-  const renderOverlayWithFonts = async (fontScale?: number) => {
-    const overlayBookKey = 'overlay-book';
+  const renderOverlayWithFonts = async (
+    fontScale?: number,
+    overlayBookKey = 'overlay-book',
+    viewSettings = fontViewSettings,
+  ) => {
     const doc = createDoc('<p>你好，世界</p>');
     const range = doc.createRange();
     range.selectNodeContents(doc.querySelector('p')!);
@@ -875,7 +909,7 @@ describe('paragraph mode display settings (#5246)', () => {
     const { container } = render(
       <ParagraphOverlay
         bookKey={overlayBookKey}
-        viewSettings={fontViewSettings}
+        viewSettings={viewSettings}
         fontScale={fontScale}
       />,
     );
@@ -913,6 +947,19 @@ describe('paragraph mode display settings (#5246)', () => {
     // grows with the text instead of squeezing bigger text into the same box.
     const frame = paragraphContent.parentElement as HTMLDivElement;
     expect(frame.style.fontSize).toBe('30px');
+  });
+
+  it('draws the paragraph with the Extra Thickness of its own book (#9014)', async () => {
+    const thick = await renderOverlayWithFonts();
+    const plain = await renderOverlayWithFonts(undefined, 'other-book', {
+      ...(fontViewSettings as object),
+      textThickness: 0,
+    } as never);
+
+    const strokeWidth = (element: Element) =>
+      getComputedStyle(element).getPropertyValue('-webkit-text-stroke-width');
+    expect(strokeWidth(thick)).toBe('0.02em');
+    expect(strokeWidth(plain)).toBe('');
   });
 });
 

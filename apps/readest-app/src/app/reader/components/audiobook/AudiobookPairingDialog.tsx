@@ -53,6 +53,7 @@ import type {
 import { eventDispatcher } from '@/utils/event';
 import { releasePickedFile } from '@/utils/file';
 import { getFilename } from '@/utils/path';
+import SearchInput from '@/components/SearchInput';
 import AudiobookChapterPicker, { formatAudiobookTimecode } from './AudiobookChapterPicker';
 import StepProgress from './AudiobookStepProgress';
 
@@ -128,6 +129,7 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
   const [error, setError] = useState('');
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [activeMappingChapterId, setActiveMappingChapterId] = useState<string | null>(null);
+  const mappingButtonRef = useRef<HTMLButtonElement>(null);
   const [realignLater, setRealignLater] = useState(false);
   const [previewingAudioChapterId, setPreviewingAudioChapterId] = useState<string | null>(null);
   const previewPlayerRef = useRef<AudiobookPreviewPlayer | null>(null);
@@ -680,13 +682,12 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
       />
       <div className='eink-bordered border-base-200 bg-base-100 mb-5 overflow-hidden rounded-lg border'>
         <div className='border-base-200 border-b p-2'>
-          <input
-            type='search'
+          <SearchInput
             className='input input-sm eink-bordered w-full border-transparent'
             aria-label={_('Search audiobooks')}
             placeholder={_('Search audiobooks')}
             value={absQuery}
-            onChange={(event) => setAbsQuery(event.target.value)}
+            onChange={setAbsQuery}
           />
         </div>
         <div className='divide-base-200 max-h-80 overflow-y-auto divide-y' role='list'>
@@ -881,6 +882,7 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
               <div className='w-full sm:max-w-[60%]'>
                 <div className='flex min-h-10 items-center'>
                   <button
+                    ref={pickerOpen ? mappingButtonRef : undefined}
                     type='button'
                     className='hover:bg-base-200 flex min-w-0 flex-1 items-center rounded-md px-2 py-2 text-start'
                     aria-label={_('Audio for {{chapter}}', { chapter: chapter.label })}
@@ -930,7 +932,10 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
                       setActiveMappingChapterId(null);
                     }}
                     onPreview={togglePreview}
-                    onClose={() => setActiveMappingChapterId(null)}
+                    onClose={() => {
+                      mappingButtonRef.current?.focus();
+                      setActiveMappingChapterId(null);
+                    }}
                   />
                 )}
               </div>

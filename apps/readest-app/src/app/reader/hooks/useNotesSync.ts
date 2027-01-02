@@ -7,6 +7,7 @@ import { useBookDataStore, useBookConfig } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { SYNC_NOTES_INTERVAL_SEC } from '@/services/constants';
+import { eventDispatcher } from '@/utils/event';
 import { throttle } from '@/utils/throttle';
 import { getXPointerFromCFI, getCFIFromXPointer, createXPointerRangeConverter } from '@/utils/xcfi';
 import { createCrossPointConverter } from '@/utils/crosspointClipping';
@@ -14,7 +15,7 @@ import { getSectionIndex } from '@/utils/cfi';
 import { getCFIFromPageText, needsPageTextAnchor } from '@/utils/pageTextAnchor';
 import { incomingNoteWins, latestChangeAt, nextBooknoteStamp } from '@/utils/booknoteStamp';
 import { mergeInkNotes } from '@/services/handwriting/inkMerge';
-import { removeBookNoteOverlays } from '../utils/annotatorUtil';
+import { isSectionLoaded, removeBookNoteOverlays } from '../utils/annotatorUtil';
 import { useWindowActiveChanged } from './useWindowActiveChanged';
 
 export const useNotesSync = (bookKey: string) => {
@@ -170,11 +171,22 @@ export const useNotesSync = (bookKey: string) => {
     let convertRange: ReturnType<typeof createXPointerRangeConverter> | undefined;
     const converted: BookNote[] = [];
     const clippings = bookData.bookDoc && createCrossPointConverter(bookData.bookDoc);
+    const localNotes = getConfig(bookKey)?.booknotes ?? [];
     for (const note of notes) {
+      const local = localNotes.find((n) => n.id === note.id);
       if (note.deletedAt) {
         // A tombstone only needs its id to mark the local copy deleted; never
         // drop it because its xpointer can't be resolved to a cfi (#5818).
         converted.push(note);
+      } else if (
+        !note.cfi &&
+        local?.cfi &&
+        note.xpointer0 &&
+        note.xpointer0 === local.xpointer0 &&
+        note.xpointer1 === local.xpointer1
+      ) {
+        // Placed by an earlier pull: finding it again parses its chapter (#9067).
+        converted.push({ ...note, cfi: local.cfi, page: local.page });
       } else if ((note.xpointer0 || note.crosspoint) && !note.cfi) {
         try {
           let cfi: string | null | undefined;
@@ -209,7 +221,9 @@ export const useNotesSync = (bookKey: string) => {
                 // Page resolution failed — keep original page
               }
             }
-            converted.push({ ...note, cfi, page, updatedAt: Date.now() });
+            // Keep the incoming updatedAt, as for PDFs above: a new stamp would let
+            // this older content beat what was done here since (#10121).
+            converted.push({ ...note, cfi, page });
           }
         } catch {
           // Conversion failed — discard note
@@ -301,6 +315,17 @@ export const useNotesSync = (bookKey: string) => {
   useWindowActiveChanged((isActive) => {
     if (isActive && hasLocation && user && useSyncInited) handleAutoSync();
   });
+
+  // The reader asked for a sync. `sync-book-progress` won't do: closing the book
+  // sends it too, and nothing is left then to merge what a pull brings.
+  useEffect(() => {
+    const handleManualSync = (event: CustomEvent) => {
+      if (event.detail.bookKey !== bookKey) return;
+      if (hasLocation && user && useSyncInited) handleAutoSync();
+    };
+    eventDispatcher.on('sync-book-notes', handleManualSync);
+    return () => eventDispatcher.off('sync-book-notes', handleManualSync);
+  }, [bookKey, hasLocation, user, useSyncInited, handleAutoSync]);
 
   useEffect(() => {
     // A local copy that won the merge still takes the reply's xpointers and
@@ -396,9 +421,7 @@ export const useNotesSync = (bookKey: string) => {
         const merged = processNewNote(note);
         if (!merged.deletedAt && merged.type === 'annotation' && merged.cfi) {
           const index = getSectionIndex(view?.book, merged.cfi);
-          if (index === view?.renderer.primaryIndex) {
-            view.addAnnotation(merged);
-          }
+          if (isSectionLoaded(view, index)) view.addAnnotation(merged);
         }
         return merged;
       });

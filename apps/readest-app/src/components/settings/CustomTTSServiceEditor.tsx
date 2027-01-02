@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { PiSpinner } from 'react-icons/pi';
 import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -33,6 +33,12 @@ import {
   TENCENT_TTS_INTL_BASE_URL,
   TENCENT_TTS_REGIONS,
 } from '@/services/tts/providers/tencentCloud';
+import {
+  getPlayerRate,
+  playAudio,
+  primeVoicePreview,
+  suspendReadingForPreview,
+} from '@/services/tts/voicePreview';
 import type { CustomTTSService } from '@/types/customTTS';
 import {
   BoxedList,
@@ -41,6 +47,7 @@ import {
   SettingsSelect,
   SettingsSwitchRow,
 } from './primitives';
+import RequestOptionsFields, { useRequestOptions } from './RequestOptions';
 import SubPageHeader from './SubPageHeader';
 import TencentVoicePicker from './TencentVoicePicker';
 
@@ -99,6 +106,11 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState('');
   const [voiceCount, setVoiceCount] = useState<number | null>(null);
+  const requestOptions = useRequestOptions(service);
+  const testRef = useRef<AbortController | null>(null);
+
+  // A slow service can answer after the page is left.
+  useEffect(() => () => testRef.current?.abort(), []);
 
   const isTencent = isTencentCloudService(draft);
   const isAliyunDashScope = isAliyunDashScopeService(draft);
@@ -187,7 +199,7 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
     }
   };
 
-  const cleaned = (): Draft => ({
+  const cleanedBase = (): Draft => ({
     ...draft,
     name: draft.name.trim(),
     baseUrl: draft.baseUrl.trim(),
@@ -206,13 +218,29 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
     voices: draft.voices?.trim(),
   });
 
+  // Null when an advanced field can't be used; it says why itself.
+  const cleaned = (): Draft | null => {
+    const options = requestOptions.read();
+    return (
+      options && {
+        ...cleanedBase(),
+        ...options,
+      }
+    );
+  };
+
   // Lists the service's voices and speaks a short sample with the first one,
-  // straight from this device.
+  // straight from this device. Reading stops once there is a sample to play.
   const handleTest = async () => {
+    const values = cleaned();
+    if (!values) return;
+    testRef.current?.abort();
+    const { signal } = (testRef.current = new AbortController());
+    primeVoicePreview();
     setTesting(true);
     setError('');
     setVoiceCount(null);
-    const test: CustomTTSService = { ...cleaned(), id: 'test', addedAt: 0, updatedAt: 0 };
+    const test: CustomTTSService = { ...values, id: 'test', addedAt: 0, updatedAt: 0 };
     try {
       const provider = new OpenAICompatibleSpeechProvider(
         () => [test],
@@ -233,29 +261,31 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
           voice: firstVoice.id,
           pitch: 1,
         },
-        new AbortController().signal,
+        signal,
       );
-      setVoiceCount(voices.length);
-      const isWav = new TextDecoder().decode(audio.slice(0, 4)) === 'RIFF';
-      const url = URL.createObjectURL(
-        new Blob([audio], { type: isWav ? 'audio/wav' : 'audio/mpeg' }),
-      );
-      const player = new Audio(url);
-      player.onended = () => URL.revokeObjectURL(url);
-      await player.play();
+      await suspendReadingForPreview();
+      if (signal.aborted) return;
+      await playAudio(audio, getPlayerRate(), signal, () => {
+        setVoiceCount(voices.length);
+        setTesting(false);
+      });
     } catch (err) {
+      if (signal.aborted) return;
       // The URL it tried, so a wrong base URL is easy to spot.
       const message = err instanceof Error ? err.message : String(err);
-      setError(`${message}\n${speechEndpoint(test)}`);
+      const shown = message === 'PLAYBACK_FAILED' ? _("Couldn't play this voice") : message;
+      setError(`${shown}\n${speechEndpoint(test)}`);
     } finally {
-      setTesting(false);
+      if (!signal.aborted) setTesting(false);
     }
   };
 
   const handleSave = () => {
+    const values = cleaned();
+    if (!values) return;
     const store = useCustomTTSStore.getState();
-    if (service) store.updateService(service.id, cleaned());
-    else store.addService(cleaned());
+    if (service) store.updateService(service.id, values);
+    else store.addService(values);
     void store.saveCustomTTSServices(envConfig);
     onBack();
   };
@@ -491,7 +521,7 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
               canPreview={
                 !!tencentCreds.secretId && !!tencentCreds.secretKey && !!draft.baseUrl.trim()
               }
-              serviceForPreview={{ ...cleaned(), id: 'preview', addedAt: 0, updatedAt: 0 }}
+              serviceForPreview={{ ...cleanedBase(), id: 'preview', addedAt: 0, updatedAt: 0 }}
             />
           )}
           <input
@@ -554,12 +584,44 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
             />
           </SettingsRow>
         )}
+        <SettingsRow
+          label={_('Text per Request')}
+          description={
+            draft.requestText === 'paragraph' &&
+            !isFishService(draft) &&
+            !isElevenLabsService(draft) &&
+            _('Highlights by paragraph')
+          }
+        >
+          <SettingsSelect
+            value={draft.requestText ?? 'sentence'}
+            onChange={(e) =>
+              update({ requestText: e.target.value as CustomTTSService['requestText'] })
+            }
+            ariaLabel={_('Text per Request')}
+            options={[
+              { value: 'sentence', label: _('Sentence') },
+              { value: 'paragraph', label: _('Paragraph') },
+            ]}
+          />
+        </SettingsRow>
         <SettingsSwitchRow
           label={_('Enabled')}
           checked={!draft.disabled}
           onChange={() => update({ disabled: !draft.disabled || undefined })}
         />
       </BoxedList>
+
+      <RequestOptionsFields
+        idPrefix='tts'
+        options={requestOptions}
+        onEdit={() => update({})}
+        headersPlaceholder='X-Header-Name: value'
+        bodyPlaceholder={'{\n  "voice": null,\n  "voice_id": "{{voice}}"\n}'}
+        bodyHint={_('{{placeholder}} becomes the ID of the selected voice', {
+          placeholder: '{{voice}}',
+        })}
+      />
 
       <div className='flex flex-col gap-3 px-4'>
         {error && <p className='text-error whitespace-pre-line break-words text-sm'>{error}</p>}

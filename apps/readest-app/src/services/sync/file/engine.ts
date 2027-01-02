@@ -1,8 +1,9 @@
 import { Book, BookConfig, BookNote } from '@/types/book';
 import type { ProgressHandler } from '@/utils/transfer';
 import { isAudiobook } from '@/utils/audiobook';
+import { isFeedBook } from '@/services/rss/feedBookUrl';
 import { isFirstOpenPage } from '@/utils/positionTime';
-import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
+import { isServerSyncedBook } from '@/services/serverBooks';
 import { FileHead, FileSyncError, FileSyncProvider } from './provider';
 import { LocalStore } from './localStore';
 import {
@@ -362,7 +363,7 @@ export class FileSyncEngine {
     // ABS books stream from the server and never have a local file to push —
     // guard here too, not just in syncLibrary's needsFilePush, since this is
     // also called directly by the explicit per-book Upload action.
-    if (isAudiobook(book) || isBookOrbitSyncedBook(book))
+    if (isAudiobook(book) || isServerSyncedBook(book))
       return { uploaded: false, reason: 'no-source' };
     const dirPath = buildBookDirPath(this.provider.rootPath, book.hash);
     const path = buildBookFilePath(this.provider.rootPath, book);
@@ -722,7 +723,7 @@ export class FileSyncEngine {
     const needsFilePush = (book: Book): boolean =>
       options.syncBooks &&
       !isAudiobook(book) &&
-      !isBookOrbitSyncedBook(book) &&
+      !isServerSyncedBook(book) &&
       (fullSync ||
         (!uploadedHashes.has(book.hash) &&
           hasLocalFile(book) &&
@@ -915,7 +916,10 @@ export class FileSyncEngine {
         async (rb) => {
           const local = allBooksMap.get(rb.hash)!;
           try {
-            if (await this.store.loadBookCover(local)) return;
+            const hasCover = this.store.hasBookCover
+              ? await this.store.hasBookCover(local)
+              : !!(await this.store.loadBookCover(local));
+            if (hasCover) return;
             const coverBytes = await this.pullBookCover(rb.hash);
             if (!coverBytes) return;
             const repaired: Book = { ...local, coverDownloadedAt: Date.now() };
@@ -1041,6 +1045,13 @@ export class FileSyncEngine {
       //    actual book file (the only entry that isn't config.json/cover.png).
       for (const hash of candidateHashes) {
         if (aborted()) break;
+        // A feed has no book file to look for: every device builds it from its
+        // address, so the index row is all there is to it (#5307, #10293).
+        const indexed = allBooksMap.get(hash);
+        if (indexed && isFeedBook(indexed)) {
+          remoteBooksToAdd.push(indexed);
+          continue;
+        }
         // Already inspected and file-less: don't re-list it — unless the
         // index says the file has since arrived (uploadedHashes), or a Full
         // Sync re-verifies everything.
@@ -1142,14 +1153,15 @@ export class FileSyncEngine {
               console.warn('file sync: config download failed', rb.hash, e);
             }
 
-            rb.uploadedAt = rb.uploadedAt ?? Date.now();
+            const feed = isFeedBook(rb);
+            if (!feed) rb.uploadedAt = rb.uploadedAt ?? Date.now();
             rb.downloadedAt = null;
             await this.store.addBookToLibrary(rb);
             result.booksAdded += 1;
             syncedHashes.add(rb.hash);
             // Discovery confirmed the immutable file exists remotely. Record
             // it so future incremental passes do not HEAD-probe or re-discover it.
-            uploadedHashes.add(rb.hash);
+            if (!feed) uploadedHashes.add(rb.hash);
           } catch (e) {
             noteAbort(e);
             result.failures += 1;

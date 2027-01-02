@@ -5,7 +5,6 @@ import { BiMoon, BiSun } from 'react-icons/bi';
 import { PiGear, PiChartBar, PiCardsThree } from 'react-icons/pi';
 import { TbSunMoon } from 'react-icons/tb';
 import { MdZoomOut, MdZoomIn, MdCheck, MdInfoOutline, MdOutlineSensors } from 'react-icons/md';
-import { MdRemove, MdAdd, MdContrast } from 'react-icons/md';
 import { MdSync, MdSyncProblem, MdCrop } from 'react-icons/md';
 import { IoMdExpand } from 'react-icons/io';
 import { IoShareOutline } from 'react-icons/io5';
@@ -15,14 +14,7 @@ import { TbArrowAutofitHeight, TbArrowAutofitWidth } from 'react-icons/tb';
 import { TbColumns1, TbColumns2 } from 'react-icons/tb';
 import { TbCarouselVertical, TbCarouselHorizontal } from 'react-icons/tb';
 
-import {
-  MAX_ZOOM_LEVEL,
-  MIN_ZOOM_LEVEL,
-  ZOOM_STEP,
-  MAX_CONTRAST,
-  MIN_CONTRAST,
-  CONTRAST_STEP,
-} from '@/services/constants';
+import { MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL, ZOOM_STEP } from '@/services/constants';
 import { useEnv } from '@/context/EnvContext';
 import { useThemeStore } from '@/store/themeStore';
 import { useReaderStore } from '@/store/readerStore';
@@ -80,7 +72,6 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
     viewSettings?.paragraphMode?.enabled ?? false,
   );
   const [zoomLevel, setZoomLevel] = useState(viewSettings!.zoomLevel!);
-  const [contrast, setContrast] = useState(viewSettings!.contrast ?? 100);
   const [zoomMode, setZoomMode] = useState(viewSettings!.zoomMode!);
   const [scrolledZoomMode, setScrolledZoomMode] = useState(viewSettings!.scrolledZoomMode);
   // Vertical scrolling has a fit of its own. The gapless strip of Webtoon Mode
@@ -102,7 +93,9 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
   const duoBookMode = useReaderStore(
     (s) => s.viewStates[bookKey]?.viewSettings?.duoBookMode ?? true,
   );
-  const shownSpreadMode = duoOwnsSpread ? (duoBookMode ? 'auto' : 'none') : spreadMode;
+  const ownSpreadMode = duoOwnsSpread ? (duoBookMode ? 'auto' : 'none') : spreadMode;
+  // Panel View reads one page at a time.
+  const shownSpreadMode = viewSettings!.panelView ? 'none' : ownSpreadMode;
   const chooseSpreadMode = (mode: 'auto' | 'none') => {
     if (duoOwnsSpread) {
       saveViewSettings(envConfig, bookKey, 'duoBookMode', mode === 'auto', false, false);
@@ -111,26 +104,11 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
     }
   };
   const [keepCoverSpread, setKeepCoverSpread] = useState(viewSettings!.keepCoverSpread!);
-  const [applyThemeToPDF, setApplyThemeToPDF] = useState(viewSettings!.applyThemeToPDF!);
   const [rtlSpread, setRtlSpread] = useState(bookData?.bookDoc?.dir === 'rtl');
 
   const zoomIn = () => setZoomLevel((prev) => Math.min(prev + ZOOM_STEP, MAX_ZOOM_LEVEL));
   const zoomOut = () => setZoomLevel((prev) => Math.max(prev - ZOOM_STEP, MIN_ZOOM_LEVEL));
   const resetZoom = () => setZoomLevel(100);
-  const increaseContrast = () =>
-    setContrast((prev) => Math.min(prev + CONTRAST_STEP, MAX_CONTRAST));
-  const decreaseContrast = () =>
-    setContrast((prev) => Math.max(prev - CONTRAST_STEP, MIN_CONTRAST));
-  // Tapping the contrast compares the page with its original: 100% and back (#9248).
-  const { lastContrast } = viewSettings;
-  const toggleContrast = () => {
-    if (contrast === 100) {
-      setContrast(lastContrast ?? 100);
-    } else {
-      viewSettings.lastContrast = contrast;
-      setContrast(100);
-    }
-  };
   const toggleScrolledMode = () => setScrolledMode(!isScrolledMode);
   const toggleWebtoonMode = () => setWebtoonMode(!webtoonMode);
   const toggleLockHorizontalPan = () => setLockHorizontalPan(!lockHorizontalPan);
@@ -199,6 +177,7 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
     // and useHardcoverSync listen for — so for a third-party-only user the row
     // did nothing at all.
     eventDispatcher.dispatch('sync-book-progress', { bookKey });
+    eventDispatcher.dispatch('sync-book-notes', { bookKey });
     eventDispatcher.dispatch('flush-notion-sync', { bookKey });
     eventDispatcher.dispatch('flush-obsidian-sync', { bookKey });
     eventDispatcher.dispatch('push-file-sync', { bookKey });
@@ -312,18 +291,6 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
   }, [zoomLevel]);
 
   useEffect(() => {
-    if (contrast === viewSettings.contrast) return;
-    saveViewSettings(envConfig, bookKey, 'contrast', contrast, true, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [contrast]);
-
-  useEffect(() => {
-    if (applyThemeToPDF === viewSettings.applyThemeToPDF) return;
-    saveViewSettings(envConfig, bookKey, 'applyThemeToPDF', applyThemeToPDF, true, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [applyThemeToPDF]);
-
-  useEffect(() => {
     if (zoomMode === viewSettings.zoomMode) return;
     viewSettings.zoomMode = zoomMode;
     getView(bookKey)?.renderer.setAttribute('zoom', zoomMode);
@@ -422,46 +389,6 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
             </button>
           </div>
 
-          <div
-            title={_('Contrast', { context: 'control' })}
-            className={clsx('mt-2 flex items-center justify-between rounded-md')}
-          >
-            <button
-              title={_('Decrease Contrast')}
-              onClick={decreaseContrast}
-              className={clsx(
-                'hover:bg-base-300 text-base-content rounded-full p-2',
-                contrast <= MIN_CONTRAST && 'btn-disabled text-gray-400',
-              )}
-            >
-              <MdRemove />
-            </button>
-            <button
-              title={
-                contrast === 100 && lastContrast
-                  ? `${_('Contrast', { context: 'control' })} ${lastContrast}%`
-                  : _('Reset Contrast')
-              }
-              className={clsx(
-                'hover:bg-base-300 text-base-content flex h-8 min-h-8 w-[50%] items-center justify-center gap-1 rounded-md p-1 text-center',
-              )}
-              onClick={toggleContrast}
-            >
-              <MdContrast size={16} />
-              {Math.round(contrast)}%
-            </button>
-            <button
-              title={_('Increase Contrast')}
-              onClick={increaseContrast}
-              className={clsx(
-                'hover:bg-base-300 text-base-content rounded-full p-2',
-                contrast >= MAX_CONTRAST && 'btn-disabled text-gray-400',
-              )}
-            >
-              <MdAdd />
-            </button>
-          </div>
-
           <>
             <div
               title={_('Zoom Mode')}
@@ -486,8 +413,10 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
                   chooseSpreadMode('auto');
                   if (isScrolledMode) setScrolledMode(false);
                 }}
+                disabled={viewSettings.panelView}
                 className={clsx(
                   'hover:bg-base-300 text-base-content rounded-full p-2',
+                  viewSettings.panelView && 'btn-disabled text-gray-400',
                   !isScrolledMode && shownSpreadMode === 'auto' && 'bg-base-300/75',
                 )}
               >
@@ -600,14 +529,6 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
         disabled={!isScrolledMode && bookData.isFixedLayout}
       />
 
-      {bookData.book?.format === 'PDF' && appService?.supportsCanvasContext2DFilter && (
-        <MenuItem
-          label={_('Apply Theme Colors')}
-          Icon={applyThemeToPDF ? MdCheck : undefined}
-          onClick={() => setApplyThemeToPDF(!applyThemeToPDF)}
-        />
-      )}
-
       <hr aria-hidden='true' className='border-base-300 my-1' />
 
       {bookData.isFixedLayout ? (
@@ -624,6 +545,23 @@ const ViewMenu: React.FC<ViewMenuProps> = ({
                 }}
               />
             )}
+          {bookData.book?.format === 'CBZ' && !isScrolledMode && (
+            <MenuItem
+              label={_('Panel View')}
+              buttonClass='min-h-11'
+              toggled={viewSettings.panelView}
+              onClick={() =>
+                saveViewSettings(
+                  envConfig,
+                  bookKey,
+                  'panelView',
+                  !viewSettings.panelView,
+                  true,
+                  false,
+                )
+              }
+            />
+          )}
           <MenuItem label={_('Webtoon Mode')} toggled={webtoonMode} onClick={toggleWebtoonMode} />
           {(bookData.book?.format === 'CBZ' || bookData.book?.format === 'PDF') && (
             <MenuItem

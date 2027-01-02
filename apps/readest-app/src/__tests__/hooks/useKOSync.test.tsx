@@ -196,6 +196,7 @@ vi.mock('@/utils/event', () => ({
 
 import { useKOSync, type KosyncProgressProvider } from '@/app/reader/hooks/useKOSync';
 import { readFlowState } from '@/services/sync/dataFlow/log';
+import { createBookSyncStore } from '@/store/bookSyncStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { isMalformedLocationCfi } from '@/utils/cfi';
 import { getCFIFromXPointer, getXPointerFromCFI } from '@/utils/xcfi';
@@ -1698,6 +1699,30 @@ describe('useKOSync — data flow', () => {
     expect(entry?.count).toBeGreaterThan(0);
   });
 
+  // #10319: the reader's sync row shows it.
+  test('tells the sync row of each request while it runs and when it fails', async () => {
+    h.settings.kosync.strategy = 'silent';
+    const syncStore = createBookSyncStore();
+    const provider = { ...bookOrbit, syncStore };
+    const sync = () => syncStore.getState().byBook['h1-view1'];
+    let answer: (remote: null) => void = () => {};
+    h.getProgressMock.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const { rerender } = renderHook(() => useKOSync('h1-view1', provider));
+    await settle();
+    expect(sync()).toEqual({ pending: 1, lastError: null });
+
+    answer(null);
+    await settle();
+    expect(sync()).toEqual({ pending: 0, lastError: null });
+
+    h.updateProgressMock.mockImplementation(async () => {
+      h.clientError = 'HTTP 403';
+      return false;
+    });
+    await turnPage(rerender);
+    expect(sync()).toEqual({ pending: 0, lastError: 'HTTP 403' });
+  });
+
   test('records a refused push', async () => {
     h.settings.kosync.strategy = 'send';
     h.updateProgressMock.mockImplementation(async () => {
@@ -2150,6 +2175,59 @@ describe('useKOSync — an older position never goes out first (#9374)', () => {
       unmount();
       h.eventListeners.clear();
     }
+  });
+
+  describe('a page turned just before a pull', () => {
+    const NEXT = 'epubcfi(/6/4!/4/2/8)';
+
+    /** Turns a page, and pulls while its upload is still waiting. */
+    const pullAfterTurning = async (pull: () => void) => {
+      h.getProgressMock.mockResolvedValueOnce(null);
+      const { result, rerender } = renderHook(() => useKOSync('h1-view1'));
+      await settle();
+      await advance(KOSYNC_PUSH_DEBOUNCE_MS + 500);
+      h.updateProgressMock.mockClear();
+
+      moveTo(NEXT, rerender);
+      await advance(1000);
+      const answer = holdPull();
+      await act(async () => {
+        pull();
+        await flushMicrotasks();
+      });
+      expect(result.current.syncState).toBe('checking');
+      await advance(KOSYNC_PUSH_DEBOUNCE_MS + 500);
+      return { result, answer };
+    };
+    const menuPull = () => {
+      for (const listener of h.eventListeners.get('pull-kosync') ?? []) {
+        listener({ detail: { bookKey: 'h1-view1' } } as CustomEvent);
+      }
+    };
+    const comeBack = () => h.activeCallback?.(true);
+
+    test.each([
+      ['Pull Progress', menuPull],
+      ['coming back to the window', comeBack],
+    ])('is not sent while the answer to %s is on its way', async (_name, pull) => {
+      h.settings.kosync.strategy = 'silent';
+      const { result, answer } = await pullAfterTurning(pull);
+      expect(h.updateProgressMock).not.toHaveBeenCalled();
+
+      await answer(h.remote);
+      expect(h.goTo).toHaveBeenCalledWith(THERE);
+      expect(result.current.syncState).toBe('synced');
+      await advance(KOSYNC_PUSH_DEBOUNCE_MS + 500);
+      expect(h.updateProgressMock).not.toHaveBeenCalled();
+    });
+
+    test('goes out once the server turns out to have nothing newer', async () => {
+      h.settings.kosync.strategy = 'silent';
+      const { answer } = await pullAfterTurning(menuPull);
+      await answer(null);
+      await advance(KOSYNC_PUSH_DEBOUNCE_MS + 500);
+      expect(h.updateProgressMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   test('after a failed pull it asks the server again first', async () => {

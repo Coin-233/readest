@@ -11,7 +11,9 @@ const h = vi.hoisted(() => ({
   opds: vi.fn(async (_verbose?: boolean) => {}),
   abs: vi.fn(async () => {}),
   bookorbit: vi.fn(async () => {}),
+  grimmory: vi.fn(async () => {}),
   pull: vi.fn(async (_full?: boolean, _verbose?: boolean) => {}),
+  shelves: vi.fn(async () => {}),
   stages: [] as (() => Promise<void>)[],
 }));
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: h.user }) }));
@@ -20,9 +22,11 @@ vi.mock('@/utils/nav', () => ({ navigateToLogin: (...args: unknown[]) => h.login
 vi.mock('@/hooks/useOPDSSubscriptions', () => ({
   useOPDSSubscriptions: () => ({ checkOPDSSubscriptions: h.opds }),
 }));
+vi.mock('@/hooks/useOPDSShelves', () => ({ useOPDSShelves: () => h.shelves }));
 vi.mock('@/hooks/useABSSync', () => ({ useABSSync: () => ({ checkABSServers: h.abs }) }));
-vi.mock('@/hooks/useBookOrbitLibrarySync', () => ({
+vi.mock('@/hooks/useServerLibrarySync', () => ({
   useBookOrbitLibrarySync: () => ({ checkBookOrbitLibrary: h.bookorbit }),
+  useGrimmoryLibrarySync: () => ({ checkGrimmoryLibrary: h.grimmory }),
 }));
 vi.mock('@/hooks/usePullToRefresh', () => ({
   usePullToRefresh: (_scroller: unknown, ...stages: (() => Promise<void>)[]) => {
@@ -30,6 +34,9 @@ vi.mock('@/hooks/usePullToRefresh', () => ({
   },
 }));
 
+import { HlcGenerator } from '@/libs/crdt';
+import { createOPDSBookshelf } from '@/services/bookshelves/definitions';
+import { applyBookshelfDraft, readBookshelves } from '@/services/bookshelves/state';
 import { useSettingsStore } from '@/store/settingsStore';
 import {
   setCachedUserPlan,
@@ -63,6 +70,21 @@ for (const [stage, fullRefresh] of [false, true].entries()) {
       await act(() => h.stages[stage]!());
     };
 
+    it('refreshes a catalog list on the bookshelf without a Readest account (#8688)', async () => {
+      const shelf = createOPDSBookshelf('New', { url: 'x', title: 'New', catalogName: 'Books' });
+      const base = readBookshelves({});
+      const clock = new HlcGenerator('refresh');
+      const { state } = applyBookshelfDraft({ rows: {} }, base, [...base, shelf], {
+        userId: '',
+        deviceId: 'refresh',
+        next: () => clock.next(),
+      });
+      useSettingsStore.getState().settings.bookshelves = state;
+      await refresh();
+      expect(h.login).not.toHaveBeenCalled();
+      expect(h.shelves).toHaveBeenCalledTimes(1);
+    });
+
     it('refreshes OPDS subscriptions without a Readest account', async () => {
       useSettingsStore.getState().settings.opdsCatalogs = [
         { id: 'opds', name: 'Books', url: 'https://books.example/opds', autoDownload: true },
@@ -71,6 +93,7 @@ for (const [stage, fullRefresh] of [false, true].entries()) {
       expect(h.login).not.toHaveBeenCalled();
       expect(h.opds).toHaveBeenCalledWith(true);
       expect(h.bookorbit).toHaveBeenCalledTimes(1);
+      expect(h.grimmory).toHaveBeenCalledTimes(1);
       expect(h.pull).toHaveBeenCalledWith(fullRefresh, true);
     });
 
@@ -82,6 +105,7 @@ for (const [stage, fullRefresh] of [false, true].entries()) {
       'icloud',
       'kosync',
       'bookorbit',
+      'grimmory',
     ] as const)('does not require a Readest account when %s is enabled', async (provider) => {
       const settings = useSettingsStore.getState().settings;
       useSettingsStore.setState({

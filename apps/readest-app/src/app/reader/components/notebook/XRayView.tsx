@@ -10,6 +10,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import type { XRay } from '@/services/xray/snapshot';
 import { XRAY_ENTITY_TYPES, type XRayEntity, type XRayEntityType } from '@/services/xray/types';
 import { useXRaySpoilerFree, useXRayStore } from '@/services/xray/xrayService';
+import SearchInput from '@/components/SearchInput';
 import { useBookXRay } from '../../hooks/useBookXRay';
 import XRayStatus, { XRayMentionList, XRayQuotes, XRayUpdateNotes } from '../annotator/XRayStatus';
 
@@ -123,7 +124,7 @@ const XRayView: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   const lookup = useXRayStore((s) => s.lookup);
   const [section, setSection] = useState<Section>('character');
   const [query, setQuery] = useState('');
-  const [openEntities, setOpenEntities] = useState<ReadonlySet<XRayEntity>>(new Set());
+  const [openCards, setOpenCards] = useState<ReadonlySet<string>>(new Set());
   const filter = useDeferredValue(query.trim().toLocaleLowerCase());
 
   useEffect(() => {
@@ -151,13 +152,16 @@ const XRayView: React.FC<{ bookKey: string }> = ({ bookKey }) => {
     };
   }, [scroller, filters]);
 
-  // Kept here, as a card scrolled out of view is unmounted.
+  // Kept here, as a card scrolled out of view is unmounted, and by name, as
+  // an X-Ray read further has entities of its own.
+  const cardOf = ({ type, name }: XRayEntity) => `${type}\n${name}`;
   const toggle = (entity: XRayEntity, open: boolean) =>
-    setOpenEntities((entities) => {
-      if (entities.has(entity) === open) return entities;
-      const next = new Set(entities);
-      if (open) next.add(entity);
-      else next.delete(entity);
+    setOpenCards((cards) => {
+      const card = cardOf(entity);
+      if (cards.has(card) === open) return cards;
+      const next = new Set(cards);
+      if (open) next.add(card);
+      else next.delete(card);
       return next;
     });
   const select = (entity: XRayEntity) => {
@@ -223,17 +227,14 @@ const XRayView: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       >
         <div ref={setFilters} className='shrink-0 space-y-2 px-3 py-2'>
           <SpoilerFreeSwitch bookKey={bookKey} />
-          <label className='input input-sm eink-bordered border-base-content/20 flex w-full items-center gap-2'>
-            <LuSearch aria-hidden='true' className='size-4 shrink-0' />
-            <input
-              type='search'
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={_('Search')}
-              aria-label={_('Search')}
-              className='grow'
-            />
-          </label>
+          <SearchInput
+            className='input input-sm eink-bordered border-base-content/20 flex w-full items-center gap-2'
+            icon={<LuSearch aria-hidden='true' className='size-4 shrink-0' />}
+            value={query}
+            onChange={setQuery}
+            placeholder={_('Search')}
+            aria-label={_('Search')}
+          />
           {!filter && (
             <div className='flex flex-wrap gap-1' role='group' aria-label={_('X-Ray')}>
               {sections.map((id) => (
@@ -280,7 +281,7 @@ const XRayView: React.FC<{ bookKey: string }> = ({ bookKey }) => {
                       bookKey={bookKey}
                       xray={xray}
                       entity={entity}
-                      isOpen={openEntities.has(entity) || (!!filter && matches.length === 1)}
+                      isOpen={openCards.has(cardOf(entity)) || (!!filter && matches.length === 1)}
                       onToggle={toggle}
                       onSelect={select}
                     />

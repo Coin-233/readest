@@ -683,6 +683,10 @@ describe('ProofreadRulesManager', () => {
 
     const findInput = screen.getByDisplayValue('old-find') as HTMLInputElement;
     expect(findInput.disabled).toBe(false);
+    for (const input of [findInput, screen.getByDisplayValue('r')]) {
+      expect(input.getAttribute('autocapitalize')).toBe('off');
+      expect(input.getAttribute('autocorrect')).toBe('off');
+    }
     fireEvent.change(findInput, { target: { value: 'new-find' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
@@ -693,6 +697,54 @@ describe('ProofreadRulesManager', () => {
       'book1',
       'b1',
       expect.objectContaining({ pattern: 'new-find' }),
+    );
+  });
+
+  it('matches whole words again when Regex is turned off', async () => {
+    (useSettingsStore.setState as unknown as (state: unknown) => void)({
+      settings: { ...DEFAULT_SYSTEM_SETTINGS, globalViewSettings: { proofreadRules: [] } },
+    });
+
+    // The popup saves a Regex rule like this.
+    const rule: ProofreadRule = {
+      id: 'b1',
+      scope: 'book',
+      pattern: 'the',
+      replacement: 'r',
+      enabled: true,
+      isRegex: true,
+      caseSensitive: true,
+      order: 1,
+      wholeWord: false,
+    };
+
+    (useReaderStore.setState as unknown as (state: unknown) => void)({
+      viewStates: { book1: { viewSettings: { proofreadRules: [rule] } } },
+    });
+    useSidebarStore.setState({ sideBarBookKey: 'book1' });
+
+    const updateSpy = vi
+      .spyOn(useProofreadStore.getState(), 'updateRule')
+      .mockResolvedValue(undefined);
+    vi.spyOn(useReaderStore.getState(), 'recreateViewer').mockResolvedValue(undefined as never);
+
+    renderWithProviders(<ProofreadRulesManager />);
+    await Promise.resolve();
+    await act(async () => setProofreadRulesVisibility(true));
+    await screen.findByRole('dialog');
+
+    const row = screen.getByText('the').closest('li');
+    fireEvent.click(within(row!).getByLabelText('Edit'));
+    fireEvent.click(within(row!).getByLabelText('Regex'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(updateSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      'book1',
+      'b1',
+      expect.objectContaining({ isRegex: false, wholeWord: true }),
     );
   });
 
@@ -1144,6 +1196,16 @@ describe('ProofreadRulesManager', () => {
           isRegex: false,
         }),
       );
+    });
+
+    it('takes both texts as typed, with no capital or correction from the keyboard', async () => {
+      await openManagerForAdd();
+
+      for (const placeholder of ['Find...', 'Replace with...']) {
+        const input = screen.getByPlaceholderText(placeholder);
+        expect(input.getAttribute('autocapitalize')).toBe('off');
+        expect(input.getAttribute('autocorrect')).toBe('off');
+      }
     });
 
     it('creates a regex rule when the Regex toggle is on', async () => {

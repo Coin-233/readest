@@ -214,6 +214,29 @@ describe('proofreadTransformer', () => {
       expect(result).toContain('category'); // Should not replace "cat" in "category"
     });
 
+    test.each<[ProofreadRule['scope'], string, string, string, string]>([
+      ['book', 'rn', 'm', 'A modern barn, rn.', 'A modem bam, m.'],
+      ['library', 'rn', 'm', 'A modern barn, rn.', 'A modem bam, m.'],
+      ['book', 'été', 'ete', 'Il a répété cet été.', 'Il a répete cet ete.'],
+      ['book', '_', '', 'It was _very_ late.', 'It was very late.'],
+    ])('changes parts of words with whole word off: %s rule for %s', async (scope, pattern, replacement, text, expected) => {
+      const rule: ProofreadRule = {
+        id: '1',
+        scope,
+        pattern,
+        replacement,
+        enabled: true,
+        isRegex: false,
+        caseSensitive: true,
+        order: 1,
+        wholeWord: false,
+      };
+      const ctx = createMockContext([rule], `<p>${text}</p>`);
+      const result = await proofreadTransformer.transform(ctx);
+
+      expect(result).toContain(expected);
+    });
+
     test('should replace CJK characters correctly', async () => {
       const rules: ProofreadRule[] = [
         {
@@ -355,6 +378,42 @@ describe('proofreadTransformer', () => {
 
       // Both "The" and "the" should be replaced
       expect(result).toContain('THE cat and THE dog');
+    });
+
+    test.each([
+      ['\\(.*?\\)', 'It rained (see Fig. 2) again (Smith, 2004).', 'It rained  again .'],
+      ['\\[\\d+\\]', '[1] Sleep helps memory [12].', ' Sleep helps memory .'],
+      ['\\[.*?\\]|\\(.*?\\)', 'One [2] two (three) four.', 'One  two  four.'],
+      ['\\s*\\(.*?\\)', 'It rained (again).', 'It rained.'],
+      // Only up to the first closing bracket, though a word doesn't follow it.
+      ['\\(.*?\\)', 'word(s) and more(s)here', 'word and morehere'],
+      ['\\.{4,}', 'Chapter 1 ........ 5', 'Chapter 1  5'],
+      // An end that is part of a word still has to be the end of that word.
+      ['the', 'the other (the) then', ' other () then'],
+      ['\\d+', 'a1 1b 22', 'a1 1b '],
+      ['p\\. ?\\d+', 'see (p. 9) and top. 9', 'see () and top. 9'],
+      // So does each side of a `|`.
+      ['the|a', 'then sea the a', 'then sea  '],
+      ['the|then', 'then they', ' they'],
+    ])('removes what %s matches from "%s"', async (pattern, text, expected) => {
+      const rules: ProofreadRule[] = [
+        {
+          id: '1',
+          scope: 'book',
+          pattern,
+          replacement: '',
+          enabled: true,
+          isRegex: true,
+          caseSensitive: true,
+          order: 1,
+          wholeWord: false,
+        },
+      ];
+      const result = await proofreadTransformer.transform(
+        createMockContext(rules, `<p>${text}</p>`),
+      );
+      const doc = new DOMParser().parseFromString(result, 'text/html');
+      expect(doc.querySelector('p')!.textContent).toBe(expected);
     });
 
     // Such a pattern froze every book (#9542).
@@ -931,6 +990,63 @@ describe('proofreadTransformer', () => {
     });
   });
 
+  // Rules run on each other's output, so together they can multiply the text (#9542).
+  describe('rules that grow the text', () => {
+    const createRule = (order: number, pattern: string, replacement: string): ProofreadRule => ({
+      id: `${order}`,
+      scope: 'book',
+      pattern,
+      replacement,
+      enabled: true,
+      isRegex: false,
+      caseSensitive: true,
+      order,
+      wholeWord: true,
+    });
+    const transformText = async (rules: ProofreadRule[], text: string) => {
+      const result = await proofreadTransformer.transform(
+        createMockContext(rules, `<p>${text}</p>`),
+      );
+      return new DOMParser().parseFromString(result, 'text/html').querySelector('p')!.textContent!;
+    };
+
+    test('skips the rule that grows the text too far, and still applies the next', async () => {
+      const tenfold = Array(10).fill('a').join(' ');
+      const rules = [1, 2, 3, 4, 5].map((order) => createRule(order, 'a', tenfold));
+      const text = await transformText([...rules, createRule(6, 'end', 'END')], 'a end');
+
+      // The first four make 10,000 of it. The fifth would make 100,000.
+      expect(text.match(/a/g)).toHaveLength(10_000);
+      expect(text.endsWith(' END')).toBe(true);
+    });
+
+    test('lets a long section grow in proportion', async () => {
+      const long = 'x'.repeat(200_000);
+      const replacement = 'y'.repeat(150_000);
+      const text = await transformText([createRule(1, 'a', replacement)], `${long} a`);
+
+      expect(text).toHaveLength(350_001);
+    });
+
+    test('measures a section after its selection rules', async () => {
+      const selection: ProofreadRule = {
+        ...createRule(1, 'test', 'x'.repeat(100_006)),
+        scope: 'selection',
+        cfi: 'epubcfi(/6/14!/4/2,/1:0,/1:4)',
+      };
+      const result = await proofreadTransformer.transform(
+        createMockContext(
+          [selection, createRule(2, 'end', 'THE END')],
+          '<p>test end</p>',
+          undefined,
+          'epubcfi(/6/14)',
+        ),
+      );
+
+      expect(result).toContain('xxx THE END</p>');
+    });
+  });
+
   describe('enabled/disabled rules', () => {
     test('should skip disabled rules', async () => {
       const rules: ProofreadRule[] = [
@@ -1092,6 +1208,84 @@ describe('proofreadTransformer', () => {
     });
   });
 
+  describe('apostrophes', () => {
+    const replace = async (over: Partial<ProofreadRule>, text: string) => {
+      const rule: ProofreadRule = {
+        id: '1',
+        scope: 'book',
+        pattern: '',
+        replacement: '',
+        enabled: true,
+        isRegex: false,
+        caseSensitive: true,
+        order: 1,
+        wholeWord: true,
+        ...over,
+      };
+      const result = await proofreadTransformer.transform(
+        createMockContext([rule], `<p>${text}</p>`, 'a.html', 'epubcfi(/6/14)'),
+      );
+      return new DOMParser().parseFromString(result, 'text/html').querySelector('p')?.textContent;
+    };
+
+    // Books print U+2019 where a keyboard types U+0027.
+    test.each([
+      ["isn't", 'is not', 'It isn’t so, isn’t it?', 'It is not so, is not it?'],
+      ['isn’t', 'is not', "It isn't so.", 'It is not so.'],
+      ["isn't", "ain't", "It isn’t, it isn't.", "It ain't, it ain't."],
+      ["goin'", 'going', 'He was goin’ home.', 'He was going home.'],
+      ["'tis", 'it is', 'And ’tis so.', 'And it is so.'],
+      ["'90s", 'nineties', 'In the ’90s.', 'In the nineties.'],
+      ["y'all'd", 'you would', 'If y’all’d go.', 'If you would go.'],
+      ["l'été", 'summer', 'Dans l’été.', 'Dans summer.'],
+    ])('replaces %s with %s in "%s"', async (pattern, replacement, text, expected) => {
+      expect(await replace({ pattern, replacement }, text)).toBe(expected);
+    });
+
+    test('keeps whole words and case', async () => {
+      const text = 'Isn’t it? It isn’ts.';
+      expect(await replace({ pattern: "isn't", replacement: 'is not' }, text)).toBe(text);
+    });
+
+    test.each([
+      ["o'", 'of', 'At five o’clock.'],
+      ["l'a", 'la', 'Dans l’aéroport.'],
+    ])('does not replace %s inside a longer word', async (pattern, replacement, text) => {
+      expect(await replace({ pattern, replacement }, text)).toBe(text);
+    });
+
+    test.each(["'cause", '’cause'])('does not take an opening quote for %s', async (pattern) => {
+      const text = 'The ‘cause’ of it.';
+      expect(await replace({ pattern, replacement: 'because' }, text)).toBe(text);
+    });
+
+    test('matches a quote mark that is not part of a word as it is', async () => {
+      expect(await replace({ pattern: '’', replacement: '”' }, "‘a’ 'b'")).toBe("‘a” 'b'");
+      expect(await replace({ pattern: '’ he', replacement: '” he' }, "‘No.’ he, 'No.' he")).toBe(
+        "‘No.” he, 'No.' he",
+      );
+      const rule = { pattern: '’ I don’t', replacement: '” I don’t' };
+      expect(await replace(rule, "'No.' I don't, ‘No.’ I don't")).toBe(
+        "'No.' I don't, ‘No.” I don’t",
+      );
+    });
+
+    test('leaves the apostrophe of a regex as written', async () => {
+      const rule = { pattern: "isn't", replacement: 'is not', isRegex: true };
+      expect(await replace(rule, "It isn’t, it isn't.")).toBe('It isn’t, it is not.');
+    });
+
+    test('replaces the selected word, not a like one just before it', async () => {
+      const rule: Partial<ProofreadRule> = {
+        scope: 'selection',
+        pattern: 'isn’t',
+        replacement: 'is not',
+        cfi: 'epubcfi(/6/14!/4/2,/1:10,/1:15)',
+      };
+      expect(await replace(rule, "It isn't, isn’t it?")).toBe("It isn't, is not it?");
+    });
+  });
+
   describe('unicode and special characters', () => {
     test('should handle unicode characters', async () => {
       const rules: ProofreadRule[] = [
@@ -1231,6 +1425,40 @@ describe('proofreadTransformer', () => {
       const result = await proofreadTransformer.transform(ctx);
 
       expect(result).toContain('СуперПривет Здравствуйте');
+    });
+
+    test.each([
+      ['le', false, 'Ce modèle suit le plan.', 'Ce modèle suit X plan.'],
+      ['a', false, 'Il y a déjà ça.', 'Il y X déjà ça.'],
+      ['le suit', false, 'Ce modèle suit, il le suit.', 'Ce modèle suit, il X.'],
+      // The accent can also be a character of its own.
+      ['le', false, 'Ce mode\u0300le suit le plan.', 'Ce mode\u0300le suit X plan.'],
+      ['cafe', false, 'Un cafe\u0301, un cafe.', 'Un cafe\u0301, un X.'],
+      ['le', true, 'Ce modèle suit le plan.', 'Ce modèle suit X plan.'],
+      ['[a-z]+', true, 'le modèle', 'X modèle'],
+      // These are next to the word, not part of it.
+      ['word', false, 'word¹ «word» ❤️word', 'X¹ «X» ❤️X'],
+      ['AI', false, '用AI写', '用X写'],
+      ['le.', false, 'Prends-le.Été', 'Prends-XÉté'],
+      // A regex with a `\\b` of its own says where its words end.
+      ['\\ble', true, 'Ce modèle', 'Ce modèX'],
+    ])('knows accented letters where a word ends: %s (regex: %s) in "%s"', async (pattern, isRegex, text, expected) => {
+      const rule: ProofreadRule = {
+        id: '1',
+        scope: 'book',
+        pattern,
+        replacement: 'X',
+        enabled: true,
+        isRegex,
+        caseSensitive: true,
+        order: 1,
+        wholeWord: true,
+      };
+      const result = await proofreadTransformer.transform(
+        createMockContext([rule], `<p>${text}</p>`),
+      );
+
+      expect(result).toContain(`>${expected}<`);
     });
 
     test('should preserve existing boundaries for non-punctuation marks and symbols', async () => {

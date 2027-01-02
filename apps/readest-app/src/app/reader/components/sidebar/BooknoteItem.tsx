@@ -16,6 +16,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { useLongPress } from '@/hooks/useLongPress';
 import { eventDispatcher } from '@/utils/event';
+import { followHtmlLink } from '@/utils/htmlLinks';
 import { isCfiInLocation } from '@/utils/cfi';
 import { buildAnnotationUrl } from '@/utils/deeplink';
 import { buildAnnotationCopyMarkdown } from '@/utils/note';
@@ -133,6 +134,7 @@ const BooknoteItem: React.FC<BooknoteItemProps> = ({
       longPressedRef.current = false;
       return;
     }
+    if (followHtmlLink(event)) return;
     eventDispatcher.dispatch('navigate', { bookKey, cfi });
 
     onClick?.();
@@ -143,13 +145,12 @@ const BooknoteItem: React.FC<BooknoteItemProps> = ({
     if (!bookKey) return;
     const config = getConfig(bookKey);
     if (!config) return;
-    const { booknotes = [] } = config;
-    booknotes.forEach((item) => {
-      if (item.id === note.id) {
-        item.deletedAt = nextBooknoteStamp(item);
-        const views = getViewsById(bookKey.split('-')[0]!);
-        views.forEach((view) => removeBookNoteOverlays(view, item));
-      }
+    // As a new object: a drawing's page and file compare it with the one they hold.
+    const booknotes = (config.booknotes ?? []).map((item) => {
+      if (item.id !== note.id) return item;
+      const views = getViewsById(bookKey.split('-')[0]!);
+      views.forEach((view) => removeBookNoteOverlays(view, item));
+      return { ...item, deletedAt: nextBooknoteStamp(item) };
     });
     const updatedConfig = updateBooknotes(bookKey, booknotes);
     if (updatedConfig) {

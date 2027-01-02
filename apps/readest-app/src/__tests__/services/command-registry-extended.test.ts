@@ -65,11 +65,28 @@ function createMockOptions(
     toggleOpenLastBooks: vi.fn(),
     showAbout: vi.fn(),
     isDesktop: false,
+    isMobile: false,
+    isMobileApp: false,
+    isAndroidApp: false,
+    hasEinkRefresh: false,
     ...overrides,
   };
 }
 
 describe('buildCommandRegistry', () => {
+  // #9518, #10174: the rows are in the mobile apps only.
+  it.each([
+    ['Open Links in App', 'settings.control.openLinksInApp'],
+    ['Long Press to Select Text', 'settings.control.longPressToSelect'],
+  ])('finds %s only in the mobile apps', (label, id) => {
+    const found = (isMobileApp: boolean) =>
+      searchCommands(label, buildCommandRegistry(createMockOptions({ isMobileApp }))).some(
+        ({ item }) => item.id === id,
+      );
+    expect(found(true)).toBe(true);
+    expect(found(false)).toBe(false);
+  });
+
   it('should return an array of command items', () => {
     const items = buildCommandRegistry(createMockOptions());
     expect(items.length).toBeGreaterThan(0);

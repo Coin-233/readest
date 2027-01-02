@@ -18,8 +18,10 @@ import { createProgressThrottle, ProgressHandler, ProgressPayload } from '@/util
 import { eventDispatcher } from '@/utils/event';
 import { isAbsOfflineCapable, isAudiobook } from '@/utils/audiobook';
 import { isMetered } from '@/utils/network';
-import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
+import { isServerSyncedBook } from '@/services/serverBooks';
 import { discardDeletedDownload, getPurgeCount } from '@/services/deletedDownload';
+import { ImportError } from '@/services/errors';
+import { isShelfEntryHash } from '@/services/opds/types';
 import { getTransferMessages } from './transferMessages';
 
 const TRANSFER_QUEUE_KEY = 'readest_transfer_queue';
@@ -212,8 +214,8 @@ class TransferManager {
     }
 
     // ABS books stream from the server; there is no local file to upload.
-    // A BookOrbit book stays out of cloud storage: the server holds the file.
-    if (isAudiobook(book) || isBookOrbitSyncedBook(book)) return null;
+    // A book server's book stays out of cloud storage: the server holds the file.
+    if (isAudiobook(book) || isServerSyncedBook(book)) return null;
 
     // Readest Cloud storage is not written to while a third-party
     // provider is selected. Before settings hydrate the entry is queued
@@ -625,8 +627,10 @@ class TransferManager {
       // burns three backoff rounds per book for the same 403.
       const isQuotaError = errorMessage.includes('Insufficient storage quota');
 
+      // A file that can't be imported is the same after another download.
       if (
         !isQuotaError &&
+        !(error instanceof ImportError) &&
         currentTransfer &&
         currentTransfer.retryCount < currentTransfer.maxRetries
       ) {
@@ -714,6 +718,11 @@ class TransferManager {
   /** A book entry in the data flow log is a file that moved, never its metadata. */
   private recordBookFile(transfer: TransferItem, error?: string): void {
     if (transfer.kind !== 'book' || transfer.type === 'delete') return;
+    const { bookHash, bookTitle } = transfer;
+    if (isShelfEntryHash(bookHash)) {
+      recordFlow({ connector: 'opds', direction: 'pull', kind: 'books', bookTitle, error });
+      return;
+    }
     const book = this.getLibrary!().find((b) => b.hash === transfer.bookHash);
     const provider = useTransferStore.getState().transfers[transfer.id]?.provider;
     const settings = useSettingsStore.getState().settings;
@@ -753,6 +762,15 @@ class TransferManager {
     abortController: AbortController,
   ): Promise<void> {
     const _ = this._!;
+    if (isShelfEntryHash(transfer.bookHash)) {
+      const { downloadShelfEntry } = await import('@/services/opds/shelfDownload');
+      const { signal } = abortController;
+      const { bookHash } = transfer;
+      if (!(await downloadShelfEntry(this.appService!, bookHash, progressHandler, signal))) {
+        throw new Error(_('Book not found in library'));
+      }
+      return;
+    }
     const library = this.getLibrary!();
     const book = library.find((b) => b.hash === transfer.bookHash);
 

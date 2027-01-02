@@ -4,6 +4,7 @@ import { useSettingsStore } from '@/store/settingsStore';
 import type { CustomTTSService } from '@/types/customTTS';
 import { getAccessToken } from '@/utils/access';
 import { NativeTTSClient } from './NativeTTSClient';
+import { NEUTTS_PROVIDER_ID, NeuTTSProvider } from './providers/neutts';
 import {
   CUSTOM_TTS_PROVIDER_ID,
   OpenAICompatibleSpeechProvider,
@@ -36,6 +37,7 @@ const PREVIEW_ENGINES = new Set([
   EDGE_TTS_ENGINE,
   READEST_TTS_ENGINE,
   CUSTOM_TTS_PROVIDER_ID,
+  NEUTTS_PROVIDER_ID,
   WEB_SPEECH_ENGINE,
   NATIVE_TTS_ENGINE,
 ]);
@@ -84,13 +86,14 @@ export const primeVoicePreview = () => {
 // Stops the reading session if it is playing; true when it was.
 export const suspendReadingForPreview = async (): Promise<boolean> => {
   const controller = asTTSController(ttsSessionManager.getActiveSession()?.controller);
-  if (controller?.state !== 'playing') return false;
+  if (!controller) return false;
+  const wasPlaying = controller.state === 'playing';
   await controller.suspend();
-  return true;
+  return wasPlaying;
 };
 
 // The player's speed: the live session's, else the one the player last saved.
-const getPlayerRate = () => {
+export const getPlayerRate = () => {
   const controller = asTTSController(ttsSessionManager.getActiveSession()?.controller);
   return controller?.ttsRate ?? useSettingsStore.getState().settings.globalViewSettings.ttsRate;
 };
@@ -100,7 +103,12 @@ const audioType = (data: ArrayBuffer) => {
   return magic === 'RIFF' ? 'audio/wav' : magic === 'OggS' ? 'audio/ogg' : 'audio/mpeg';
 };
 
-const playAudio = (data: ArrayBuffer, rate: number, signal: AbortSignal, onStart: () => void) =>
+export const playAudio = (
+  data: ArrayBuffer,
+  rate: number,
+  signal: AbortSignal,
+  onStart: () => void,
+) =>
   new Promise<void>((resolve, reject) => {
     const element = (audio ??= new Audio());
     const url = URL.createObjectURL(new Blob([data], { type: audioType(data) }));
@@ -190,6 +198,7 @@ export const playVoicePreview = async (
     customServices = () => [],
   }: { onStart?: () => void; customServices?: () => CustomTTSService[] } = {},
 ): Promise<void> => {
+  if (signal.aborted) return;
   const { engine, voiceId, lang, text } = preview;
   const rate = getPlayerRate();
   if (engine === WEB_SPEECH_ENGINE) {
@@ -208,6 +217,14 @@ export const playVoicePreview = async (
   } else if (engine === CUSTOM_TTS_PROVIDER_ID) {
     const provider = new OpenAICompatibleSpeechProvider(customServices, async () => true);
     data = (await provider.synthesize({ lang, text, voice: voiceId, pitch: 1 }, signal)).audio;
+  } else if (engine === NEUTTS_PROVIDER_ID) {
+    const provider = new NeuTTSProvider();
+    try {
+      data = (await provider.synthesize({ lang, text, voice: voiceId, pitch: 1 }, signal)).audio;
+    } finally {
+      // Frees the model; a reading session opens it again when it goes on.
+      await provider.shutdown();
+    }
   } else {
     throw new Error(`No preview for ${engine}`);
   }

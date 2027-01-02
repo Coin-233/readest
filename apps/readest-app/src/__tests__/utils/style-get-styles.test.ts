@@ -189,6 +189,15 @@ describe('getFontStyles branches (via getStyles)', () => {
     expect(css).toContain('font-weight: 700');
   });
 
+  it('strokes the text only while Extra Thickness is on (#9014)', () => {
+    const off = getStyles(makeViewSettings({ textThickness: 0 }), theme);
+    expect(off).not.toContain('text-stroke');
+    expect(off).not.toContain('paint-order');
+    expect(getStyles(makeViewSettings({ textThickness: 3 }), theme)).toContain(
+      '-webkit-text-stroke-width: 0.015em',
+    );
+  });
+
   it('includes CJK font in serif font list when defaultCJKFont differs from serifFont', () => {
     const vs = makeViewSettings({
       serifFont: 'Bitter',
@@ -806,11 +815,16 @@ describe('getColorStyles branches (via getStyles)', () => {
     expect(css).not.toContain('background-color: #fff"]');
   });
 
-  it('applies dark mode link color lightblue when overrideColor is false', () => {
+  // Not `!important`: a book's own link color still wins where it did (#10117).
+  it("colors links with the theme's Link Color in dark mode when overrideColor is false", () => {
     const vs = makeViewSettings({ overrideColor: false });
-    const theme = makeThemeCode({ isDarkMode: true, bg: '#1a1a1a', fg: '#e0e0e0' });
-    const css = getStyles(vs, theme);
-    expect(css).toContain('color: lightblue');
+    const theme = makeThemeCode({
+      isDarkMode: true,
+      bg: '#1a1a1a',
+      fg: '#e0e0e0',
+      primary: '#ff6600',
+    });
+    expect(getStyles(vs, theme)).toMatch(/a:any-link \{\s*color: #ff6600;\s*\}/);
   });
 
   it('applies primary color on links when overrideColor is true', () => {
@@ -847,11 +861,11 @@ describe('getColorStyles branches (via getStyles)', () => {
     }
   });
 
-  it('does not apply lightblue link color in light mode', () => {
+  it('leaves the link color to the book in light mode', () => {
     const vs = makeViewSettings({ overrideColor: false });
     const theme = makeThemeCode({ isDarkMode: false });
     const css = getStyles(vs, theme);
-    expect(css).not.toContain('color: lightblue');
+    expect(css).toMatch(/a:any-link \{\s*\}/);
   });
 
   it('applies dark code styles when isDarkMode is true', () => {

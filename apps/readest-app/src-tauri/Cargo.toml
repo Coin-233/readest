@@ -115,6 +115,10 @@ uuid = { version = "1", features = ["v4"] }
 pem = "4"
 anyhow = "1"
 bytes = "1"
+# The on-device NeuTTS voices (src/neutts.rs): loads the engine, after checking
+# that a downloaded one is the expected file.
+libloading = "0.8"
+sha2 = "0.10"
 # Loopback media proxy (media_proxy.rs). All three already ship inside reqwest;
 # `server` just turns on hyper's serving half.
 hyper = { version = "1", features = ["http1", "server"] }
@@ -223,7 +227,19 @@ winreg = "0.52"
 # saved geometry is restored (see restore_main_window_state in src/lib.rs).
 windows = { version = "0.61", features = [
     "Win32_Foundation",
+    # Paths for the NeuTTS engine (src/neutts.rs).
+    "Win32_Globalization",
+    "Win32_Storage_FileSystem",
     "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# Keeps the downloaded voices out of the iCloud backup (src/neutts.rs).
+objc2-foundation = { version = "0.3", features = [
+  "NSError",
+  "NSString",
+  "NSURL",
+  "NSValue",
 ] }
 
 [target.'cfg(target_os = "android")'.dependencies]

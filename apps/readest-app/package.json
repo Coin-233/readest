@@ -1,6 +1,6 @@
 {
   "name": "@readest/readest-app",
-  "version": "0.12.26",
+  "version": "0.12.36",
   "private": true,
   "type": "module",
   "scripts": {
@@ -16,7 +16,7 @@
     "build-tauri": "dotenv -e .env.tauri -- next build",
     "build-browser-ext": "pnpm --filter @readest/send-to-readest-extension build",
     "dev-android": "dotenv -v KEEP_SOURCEMAPS=1 -e .env.tauri -- tauri android build -t aarch64 -- --features devtools && adb install -r src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk",
-    "dev-ios": "dotenv -v KEEP_SOURCEMAPS=1 -e .env.tauri -- tauri ios build -- --features devtools && ideviceinstaller install src-tauri/gen/apple/build/arm64/Readest.ipa",
+    "dev-ios": "dotenv -v KEEP_SOURCEMAPS=1 -e .env.tauri -- tauri ios build -- --features devtools --config profile.release.package.Readest.codegen-units=256 --config profile.release.package.Readest.incremental=true && ideviceinstaller install src-tauri/gen/apple/build/arm64/Readest.ipa",
     "dev-ios-sim": "rm -rf src-tauri/gen/apple/build/arm64-sim/Readest.app && dotenv -e .env.tauri -- tauri ios build --target aarch64-sim -- --features devtools && xcrun simctl install booted src-tauri/gen/apple/build/arm64-sim/Readest.app",
     "dev-macos": "dotenv -v KEEP_SOURCEMAPS=1 -e .env.tauri -- tauri build --features devtools --bundles app && open ../../target/release/bundle/macos/Readest.app",
     "i18n:extract": "i18next-scanner --config i18next-scanner.config.cjs",
@@ -68,6 +68,7 @@
     "submit-appstore-ios": "dotenv -e .env.apple-appstore.local -- bash -c 'cd ../.. && fastlane release_ios'",
     "submit-testflight-nightly": "dotenv -e .env.ios-appstore.local -- bash -c 'cd ../.. && fastlane nightly_ios'",
     "submit-appstore-macos": "dotenv -e .env.apple-appstore.local -- bash -c 'cd ../.. && fastlane release_macos'",
+    "release-stores": "pnpm release-macos-universial-appstore && pnpm release-ios-appstore && pnpm release-google-play && pnpm submit-appstore-macos && pnpm submit-appstore-ios",
     "release-google-play": "dotenv -e .env.google-play.local -- bash scripts/release-google-play.sh",
     "validate-google-play": "dotenv -e .env.google-play.local -- bash scripts/validate-google-play-listing.sh",
     "config-wrangler": "sed -i \"s/\\${TRANSLATIONS_KV_ID}/$TRANSLATIONS_KV_ID/g\" wrangler.toml",

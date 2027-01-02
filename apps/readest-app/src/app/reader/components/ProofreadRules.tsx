@@ -137,6 +137,8 @@ const RuleItem: React.FC<{
             value={editingData.pattern}
             disabled={isSelection}
             spellCheck='false'
+            autoCapitalize='off'
+            autoCorrect='off'
             onChange={isSelection ? undefined : (e) => onEditChange({ pattern: e.target.value })}
           />
         </div>
@@ -149,6 +151,8 @@ const RuleItem: React.FC<{
             className='input settings-content eink-bordered h-11 w-full focus:outline-hidden'
             value={editingData.replacement}
             spellCheck='false'
+            autoCapitalize='off'
+            autoCorrect='off'
             onChange={(e) => onEditChange({ replacement: e.target.value })}
           />
         </div>
@@ -470,6 +474,9 @@ export const ProofreadRulesManager: React.FC = () => {
       }
     }
 
+    // The popup saves a Regex rule with Whole word off. Without Regex that would
+    // match inside words, and this dialog has no switch for it.
+    const wasRegex = bookRules.find((r) => r.id === editing.id)?.isRegex;
     await updateRule(envConfig, sideBarBookKey, editing.id, {
       scope: editing.scope,
       pattern,
@@ -478,6 +485,7 @@ export const ProofreadRulesManager: React.FC = () => {
       caseSensitive: editing.caseSensitive,
       enabled: editing.enabled,
       onlyForTTS: editing.onlyForTTS,
+      ...(wasRegex && !editing.isRegex && { wholeWord: true }),
     });
 
     cancelEdit();
@@ -623,6 +631,8 @@ export const ProofreadRulesManager: React.FC = () => {
                 <SettingsInput
                   placeholder={_('Find...')}
                   spellCheck='false'
+                  autoCapitalize='off'
+                  autoCorrect='off'
                   value={addPattern}
                   onChange={(e) => setAddPattern(e.target.value)}
                 />
@@ -631,6 +641,8 @@ export const ProofreadRulesManager: React.FC = () => {
                 <SettingsInput
                   placeholder={_('Replace with...')}
                   spellCheck='false'
+                  autoCapitalize='off'
+                  autoCorrect='off'
                   value={addReplacement}
                   onChange={(e) => setAddReplacement(e.target.value)}
                   onKeyDown={(e) => {

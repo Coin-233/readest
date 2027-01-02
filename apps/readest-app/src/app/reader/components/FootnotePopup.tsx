@@ -22,6 +22,7 @@ import {
   getBaseFontSize,
   getFootnoteStyles,
   getStyles,
+  getTextStrokeWidth,
   getThemeCode,
   keepTextAlignment,
 } from '@/utils/style';
@@ -188,8 +189,8 @@ const FootnotePopup: React.FC<FootnotePopupProps> = ({
   );
   const vocabularyMarksSignature = useVocabularyStore((s) => {
     if (!viewSettings?.wordLensEnabled) return;
-    const { learning, mastered } = s.getLearningAndMastered(vocabularyLang(bookLang));
-    return JSON.stringify([[...learning], [...mastered]]);
+    const { learning, mastered, grouped } = s.getLearningAndMastered(vocabularyLang(bookLang));
+    return JSON.stringify([[...learning], [...mastered], [...(grouped ?? [])]]);
   });
   const booknotes = useBookDataStore((s) => s.booksData[bookKey.split('-')[0]!]?.config?.booknotes);
 
@@ -956,6 +957,8 @@ const FootnotePopup: React.FC<FootnotePopupProps> = ({
       elem.style.fontSize = `${getBaseFontSize(viewSettings)}px`;
       elem.style.lineHeight = `${viewSettings.lineHeight}`;
       elem.style.fontWeight = `${viewSettings.fontWeight}`;
+      elem.style.webkitTextStrokeWidth = getTextStrokeWidth(viewSettings.textThickness);
+      elem.style.paintOrder = 'stroke';
       // Measure the text in the room the popup actually gives it — the seed
       // less the container border — so the paragraph wraps identically once
       // mounted (#5999).

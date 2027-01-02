@@ -79,6 +79,7 @@ vi.mock('@/services/tts/TTSUtils', () => ({
     setPreferredClient: vi.fn(),
     setPreferredVoice: vi.fn(),
     getPreferredVoice: vi.fn().mockReturnValue(null),
+    sortVoicesPreferLocaleFunc: () => () => 0,
   },
 }));
 vi.mock('foliate-js/overlayer.js', () => ({ Overlayer: { highlight: 'highlightFn' } }));
@@ -825,6 +826,32 @@ describe('paired audiobook transport', () => {
     position.mockRestore();
     expect(controller.getPlaybackInfo()?.position).toBe(22);
     expect(controller.getPlaybackInfo()?.exact).toBe(true);
+  });
+
+  test.each([
+    'start',
+    'resume',
+    'pause',
+  ] as const)('is no longer suspended after %s', async (go) => {
+    const { controller } = await startPaired();
+    controller.state = 'playing';
+    await controller.suspend();
+    expect(controller.suspension).not.toBeNull();
+    await controller[go]();
+    expect(controller.suspension).toBeNull();
+  });
+
+  test('knows a later preview from the one that stopped it', async () => {
+    const { controller } = await startPaired();
+    controller.state = 'paused';
+    await controller.suspend();
+    expect(controller.suspension, 'paused by the reader').toBeNull();
+    controller.state = 'playing';
+    await controller.suspend();
+    const first = controller.suspension;
+    await controller.suspend();
+    expect(controller.suspension).not.toBeNull();
+    expect(controller.suspension).not.toBe(first);
   });
 
   test('clears Hide Text Ahead mask when text highlighting is inactive in paired audiobook mode', async () => {
@@ -1796,12 +1823,40 @@ describe('audio-stripped SMIL with BookOrbit and local paired audiobooks (#8658)
     expect(attached?.streaming).toBe(true);
     expect(typeof attached?.resolveTracks).toBe('function');
     expect(typeof attached?.loadTrack).toBe('function');
+    expect(controller.streamsBookOrbit).toBe(true);
 
     const pars = setSection.mock.calls.at(-1)![0]!.pars;
     expect(pars.map((p) => [p.audioHref, p.clipBegin, p.clipEnd])).toEqual([
       ['bookorbit://8', 20, 23],
       ['bookorbit://8', 23, 27],
     ]);
+  });
+
+  // Disconnecting the server stops what it streams, and nothing else (#10135).
+  test('tells a chapter streamed from BookOrbit from any other voice', async () => {
+    const play = async (pairedAudiobook: PairedAudiobook | null, useNarration = true) => {
+      const appService = {
+        openFile: vi.fn(async () => new File(['audio'], 'book.m4b')),
+        resolveFilePath: vi.fn(async () => '/books/hash/audiobook/book.m4b'),
+      } as unknown as AppService;
+      const controller = new TTSController(appService, makePairedView());
+      controller.pairedAudiobook = pairedAudiobook;
+      controller.useNarration = useNarration;
+      await controller.init();
+      await controller.initViewTTS(1);
+      return [controller.narrationActive, controller.streamsBookOrbit];
+    };
+    expect(await play(BOOKORBIT_PAIRED_AUDIOBOOK)).toEqual([true, true]);
+    expect(await play(PAIRED_AUDIOBOOK)).toEqual([true, false]);
+    expect(await play(BOOKORBIT_PAIRED_AUDIOBOOK, false)).toEqual([false, false]);
+  });
+
+  test('does not count a pairing the book is not read with', async () => {
+    const controller = new TTSController({} as AppService, makeView([true]));
+    controller.pairedAudiobook = { ...BOOKORBIT_PAIRED_AUDIOBOOK, mappings: [] };
+    await controller.init();
+    await controller.initViewTTS(0);
+    expect([controller.narrationActive, controller.streamsBookOrbit]).toEqual([true, false]);
   });
 
   test('prefers SMIL overlay recording over chapter-level local pairedAudiobook with text highlighting', async () => {

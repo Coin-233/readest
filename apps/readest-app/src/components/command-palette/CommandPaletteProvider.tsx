@@ -22,6 +22,7 @@ import {
   CommandCategory,
 } from '@/services/commandRegistry';
 import useShortcuts from '@/hooks/useShortcuts';
+import { useEinkRefreshSupported } from '@/hooks/useEinkRefreshSupported';
 
 interface CommandPaletteContextValue {
   isOpen: boolean;
@@ -61,6 +62,10 @@ export const CommandPaletteProvider: React.FC<CommandPaletteProviderProps> = ({ 
   const [query, setQuery] = useState('');
 
   const isDesktop = isTauriAppPlatform() && !appService?.isMobile;
+  const isMobile = !!appService?.isMobile;
+  const isMobileApp = !!appService?.isMobileApp;
+  const isAndroidApp = !!appService?.isAndroidApp;
+  const hasEinkRefresh = useEinkRefreshSupported(isOpen);
 
   // action handlers
   const toggleTheme = useCallback(() => {
@@ -123,6 +128,10 @@ export const CommandPaletteProvider: React.FC<CommandPaletteProviderProps> = ({ 
             toggleOpenLastBooks,
             showAbout,
             isDesktop,
+            isMobile,
+            isMobileApp,
+            isAndroidApp,
+            hasEinkRefresh,
           })
         : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -138,6 +147,10 @@ export const CommandPaletteProvider: React.FC<CommandPaletteProviderProps> = ({ 
       toggleOpenLastBooks,
       showAbout,
       isDesktop,
+      isMobile,
+      isMobileApp,
+      isAndroidApp,
+      hasEinkRefresh,
     ],
   );
 

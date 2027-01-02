@@ -16,7 +16,9 @@ import { isSyncCategoryEnabled } from '@/services/sync/syncCategories';
 import { runFileBookDownload, runFileBookUpload } from '@/services/sync/file/runLibrarySync';
 import { recordFlow } from '@/services/sync/dataFlow/log';
 import { discardDeletedDownload, getPurgeCount } from '@/services/deletedDownload';
-import { downloadBookOrbitEbook, isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
+import { downloadBookOrbitEbook, updateBookOrbitEbook } from '@/services/bookorbit/librarySync';
+import { downloadGrimmoryEbook } from '@/services/grimmory/librarySync';
+import { isGrimmorySyncedBook, isServerSyncedBook } from '@/services/serverBooks';
 
 /**
  * One throttle runs per in-flight transfer, and every emit re-renders the
@@ -96,7 +98,7 @@ export const useBookTransferActions = (
 
   const handleBookUpload = useCallback(
     async (book: Book, _syncBooks = true) => {
-      if (isBookOrbitSyncedBook(book)) return false;
+      if (isServerSyncedBook(book)) return false;
       const settingsNow = useSettingsStore.getState().settings;
       const backends = getActiveFileSyncBackends(settingsNow);
       const readest = isReadestCloudEnabled(settingsNow);
@@ -174,12 +176,35 @@ export const useBookTransferActions = (
         const updatedAt = Math.max(current.updatedAt, downloaded.updatedAt);
         await updateBook(envConfig, { ...current, downloadedAt, coverDownloadedAt, updatedAt });
       };
-      // Without a BookOrbit account on this device (a book matched on another
+      // Without the server's account on this device (a book matched on another
       // device and synced here), or when its server fails, fall through to the
       // cloud and file mirrors.
-      if (isBookOrbitSyncedBook(book) && appService) {
+      if (isServerSyncedBook(book) && appService) {
+        const hasUpdate = !!book.metadata?.bookOrbitUpdate;
         const tracker = trackProgress(book.hash);
         try {
+          if (hasUpdate || isGrimmorySyncedBook(book)) {
+            const replaceFile = hasUpdate ? updateBookOrbitEbook : downloadGrimmoryEbook;
+            const updated = await replaceFile(appService, book);
+            tracker.done();
+            if (!updated) {
+              await deletedMeanwhile();
+              return false;
+            }
+            // The file has another hash than its entry: what opens or shows the entry it
+            // was given goes on with that one.
+            Object.assign(book, updated);
+            if (!silent) {
+              eventDispatcher.dispatch('toast', {
+                type: 'info',
+                timeout: 2000,
+                message: hasUpdate
+                  ? _('Book updated: {{title}}', { title: book.title })
+                  : _('Book downloaded: {{title}}', { title: book.title }),
+              });
+            }
+            return true;
+          }
           const ok = await downloadBookOrbitEbook(appService, downloaded);
           tracker.done();
           if (await deletedMeanwhile()) return false;
@@ -197,8 +222,9 @@ export const useBookTransferActions = (
         } catch {
           tracker.done();
           if (await deletedMeanwhile()) return false;
-          // A copy in Readest Cloud or a file mirror can still be fetched.
-          if (!book.uploadedAt) {
+          // A copy in Readest Cloud or a file mirror can still be fetched, but not
+          // to update the same copy here.
+          if (!book.uploadedAt || (hasUpdate && book.downloadedAt)) {
             if (!silent) {
               eventDispatcher.dispatch('toast', {
                 type: 'error',

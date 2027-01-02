@@ -116,8 +116,8 @@ end
 
 # App Store "Promotional Text" (editable without a review). Passed inline, so it
 # wins over any promotional_text.txt in the metadata folder.
-PROMOTIONAL_TEXT = "Experience the Ultimate Ebook Reader Across All Your Devices for Avid Readers"
-PROMOTIONAL_TEXT_MACOS = "Every Book You Own, Open on Your Mac. Read, Annotate, Listen and Sync Across Devices"
+PROMOTIONAL_TEXT = "Your books, not tied to a store or a device. New: hear a book's characters in voices of their own, and read comics panel by panel."
+PROMOTIONAL_TEXT_MACOS = "Your books, not tied to a store or a device. New: hear a book's characters in voices of their own, and crop a PDF to the part you read."
 
 # A new in-app purchase goes to review with an app version, and adding it in App
 # Store Connect leaves it in a draft review submission for the platform. deliver
@@ -219,10 +219,12 @@ end
 desc "Send the uploaded iOS nightly to the public TestFlight group"
 lane :nightly_ios do
   build = ios_build(repo_path(IOS_IPA))
+  about = "Nightly build of the upcoming #{build[:app_version]}, made from the latest code. " \
+          "New features may be unfinished, and things may break."
   send_to_beta_testers({
     api_key: asc_api_key,
-    changelog: "Nightly build of the upcoming #{build[:app_version]}, made from the latest code. " \
-               "New features may be unfinished, and things may break.",
+    # nightly-testflight.sh has it summed up. It comes first: TestFlight folds long notes.
+    changelog: "#{ENV["TESTFLIGHT_CHANGES"]}\n\n#{about}".strip,
     # A build Apple never finishes processing would otherwise hold up every later night.
     wait_processing_timeout_duration: 3600,
   }.merge(build))

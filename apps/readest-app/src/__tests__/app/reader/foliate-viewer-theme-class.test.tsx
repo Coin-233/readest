@@ -1,9 +1,11 @@
-import { cleanup, render, waitFor } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import FoliateViewer from '@/app/reader/components/FoliateViewer';
 import { useFoliateEvents } from '@/app/reader/hooks/useFoliateEvents';
 import { readDocBg } from '@/utils/aheadMask';
+import { setSelectionSuppressed } from '@/utils/bridge';
+import { eventDispatcher } from '@/utils/event';
 
 const { readerState, bookDataState, themeState, rendererState, viewSettings, envState, fontState } =
   vi.hoisted(() => {
@@ -12,6 +14,9 @@ const { readerState, bookDataState, themeState, rendererState, viewSettings, env
       userStylesheet: '',
       serifFont: 'Bitter',
       fallbackFonts: [] as string[],
+      animated: true,
+      isEink: false,
+      disableLongPressSelect: false,
     };
     return {
       envState: {} as { appService?: object },
@@ -33,6 +38,7 @@ const { readerState, bookDataState, themeState, rendererState, viewSettings, env
         // Holds the pages of a fixed-layout book, when a test sets it.
         shadowRoot: null as Element | null,
         setStyles: vi.fn(),
+        toggleAttribute: vi.fn(),
       },
       viewSettings,
       readerState: {
@@ -69,6 +75,10 @@ vi.mock('@/store/customFontStore', () => ({
   useCustomFontStore: () => ({ ...fontState }),
 }));
 vi.mock('@/context/EnvContext', () => ({ useEnv: () => envState }));
+vi.mock('@/utils/bridge', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  setSelectionSuppressed: vi.fn(async () => {}),
+}));
 vi.mock('next/navigation', () => ({ useSearchParams: () => null }));
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (text: string) => text }));
 vi.mock('@/libs/document', async (importOriginal) => ({
@@ -88,6 +98,7 @@ vi.mock('@/types/view', () => ({
       renderer: new Proxy(() => anyCall, {
         get: (_, key) => {
           if (key === 'setStyles') return rendererState.setStyles;
+          if (key === 'toggleAttribute') return rendererState.toggleAttribute;
           if (key === 'shadowRoot') return rendererState.shadowRoot;
           if (key !== 'getContents' || !rendererState.contents) return anyCall;
           return () => rendererState.contents;
@@ -126,6 +137,7 @@ vi.mock('@/app/reader/hooks/useFormFields', () => ({ useFormFields: () => {} }))
 vi.mock('@/app/reader/hooks/useCapturedTurn', () => ({
   useCapturedTurn: () => {},
   applyPageTurnAttributes: () => {},
+  isAutoScrolling: () => false,
 }));
 vi.mock('@/app/reader/hooks/usePagination', () => ({ usePagination: () => ({}) }));
 vi.mock('@/app/reader/hooks/useProgressSync', () => ({ useProgressSync: () => {} }));
@@ -236,6 +248,28 @@ it('restyles the book when its CSS changes in the settings', async () => {
   viewSettings.userStylesheet = 'p { margin: 0 }';
   rerender(<FoliateViewer {...props} />);
   expect(rendererState.setStyles).toHaveBeenCalledExactlyOnceWith('p { margin: 0 }');
+});
+
+// E-Ink Mode can also be switched in another window, or in the Settings of a book beside this one.
+it('turns pages without animation once E-Ink Mode is on in its settings', async () => {
+  const props = {
+    bookKey: 'test-book',
+    bookDoc: { metadata: {} },
+    config: {},
+    gridInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+    contentInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+  } as unknown as ComponentProps<typeof FoliateViewer>;
+  rendererState.toggleAttribute.mockClear();
+  const { rerender } = render(<FoliateViewer {...props} />);
+  await waitFor(() => expect(rendererState.toggleAttribute).toHaveBeenCalledWith('animated', true));
+  const attributes = () => Object.fromEntries(rendererState.toggleAttribute.mock.calls);
+
+  viewSettings.isEink = true;
+  rerender(<FoliateViewer {...props} />);
+  expect(attributes()).toMatchObject({ eink: true, animated: false });
+  viewSettings.isEink = false;
+  rerender(<FoliateViewer {...props} />);
+  expect(attributes()).toMatchObject({ eink: false, animated: true });
 });
 
 // Fonts of the shared folders are read when a book uses them (#7461). A scan can find the font
@@ -397,4 +431,73 @@ it('keeps the page color of a section that loads, and asks for the fonts it name
   // The section can name an imported font.
   expect(fontState.loadUsedFonts.mock.calls.map((call) => call[2])).toEqual([doc]);
   frame.remove();
+});
+
+// iOS starts the long-press selection without asking the page (#10174).
+describe('the iOS long press', () => {
+  const viewer = (bookKey: string) => (
+    <FoliateViewer
+      {...({
+        bookKey,
+        bookDoc: { metadata: {} },
+        config: {},
+        gridInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+        contentInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+      } as unknown as ComponentProps<typeof FoliateViewer>)}
+    />
+  );
+  const isSuppressed = () => {
+    const { target, suppressed } = vi.mocked(setSelectionSuppressed).mock.lastCall![0];
+    expect(target).toBe('gesture');
+    return suppressed;
+  };
+
+  beforeEach(() => {
+    envState.appService = { isIOSApp: true };
+  });
+  afterEach(() => {
+    viewSettings.disableLongPressSelect = false;
+    envState.appService = undefined;
+  });
+
+  it('is turned off natively while Long Press to Select Text is off', () => {
+    const { rerender, unmount } = render(viewer('test-book'));
+    expect(isSuppressed()).toBe(false);
+    viewSettings.disableLongPressSelect = true;
+    rerender(viewer('test-book'));
+    expect(isSuppressed()).toBe(true);
+    // The library has no such switch.
+    unmount();
+    expect(isSuppressed()).toBe(false);
+  });
+
+  it('stays off when one of two books beside each other is closed', () => {
+    viewSettings.disableLongPressSelect = true;
+    const first = render(viewer('first'));
+    const second = render(viewer('second'));
+    second.unmount();
+    expect(isSuppressed()).toBe(true);
+    first.unmount();
+    expect(isSuppressed()).toBe(false);
+  });
+
+  it('works in the footnote of either book', async () => {
+    viewSettings.disableLongPressSelect = true;
+    render(viewer('first'));
+    const second = render(viewer('second'));
+    await act(() =>
+      eventDispatcher.dispatch('footnote-popup-shown', { key: 'first', shown: true }),
+    );
+    expect(isSuppressed()).toBe(false);
+    // The popup of a book that is closed announces that it is gone too.
+    await act(() =>
+      eventDispatcher.dispatch('footnote-popup-shown', { key: 'second', shown: false }),
+    );
+    second.unmount();
+    expect(isSuppressed()).toBe(false);
+    await act(() =>
+      eventDispatcher.dispatch('footnote-popup-shown', { key: 'first', shown: false }),
+    );
+    expect(isSuppressed()).toBe(true);
+  });
 });

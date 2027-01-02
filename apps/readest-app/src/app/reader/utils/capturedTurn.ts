@@ -16,14 +16,14 @@ import { measurePageTurn, type PageTurnMeasurement } from './pageTurnDiagnostics
  *   navigate instantly under it → animate/scrub the turn → dispose.
  *
  * Two overlay renderers share the pipeline: the WebGL mesh curl, and the
- * flat slide. Mobile Tauri keeps both here so the decoded outgoing page can
- * be prepared before a gesture; web and desktop builds can use browser View
- * Transitions for the slide.
+ * flat slide. Web and desktop builds can use browser View Transitions for the
+ * slide. Mobile Tauri draws both natively (`NativePageTurn`), and comes here
+ * only for vertical text and for three or more columns.
  *
  * A backward curl returns the previous sheet around the same book spine.
  * It captures that sheet underneath the outgoing cover before reversing the
  * deformation. Slide and push mirror the outgoing page's motion, as does the
- * curl where the host can't cover the page for that capture.
+ * curl of a host without `coverRegion`.
  *
  * The controller only orchestrates DOM + rendering; the host callbacks
  * supply the platform pieces (native capture, instant navigation,
@@ -124,7 +124,7 @@ interface TurnRenderer {
   /** Step and draw a released Page Flip; false once it has settled. */
   advance?(seconds: number, rtl: boolean): boolean;
   /** The incoming inner column shown on the back of a two-column leaf. */
-  setIncoming?(source: TexImageSource | null): void;
+  setIncoming?(source: TexImageSource | null, width?: number): void;
   setReturning?(source: TexImageSource): void;
   prepareAdjacent?(previous: TexImageSource | null, next: TexImageSource | null): void;
   selectAdjacent?(forward: boolean): boolean;
@@ -201,7 +201,11 @@ interface ActiveTurn {
   deferredNavigation: boolean;
   /** Page columns in the captured bitmap (2 = one leaf hinged at the spine). */
   columns: number;
-  /** In-flight capture of the incoming column for the leaf's back, if any. */
+  /**
+   * In-flight capture of the incoming column for the leaf's back, if any. The
+   * native cover lies over that column until it settles, so a leaf that plays
+   * out sooner would be cut at the spine. It never rejects.
+   */
   incoming: Promise<void> | null;
   progress: number;
   grabY: number;
@@ -220,9 +224,6 @@ const waitForPaint = () =>
   new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   });
-// A programmatic two-column turn gives the incoming column this long to
-// arrive before the leaf's back would show; a slow capture must not stall it.
-const INCOMING_WAIT_MS = 120;
 const easeOutCubic = (t: number) => 1 - (1 - t) ** 3;
 const RELEASE_SETTLE_CONFIG = {
   // Keep a visible momentum lift without compressing a half-page tail into
@@ -478,12 +479,7 @@ export class CapturedPageTurn {
           return false;
         }
         try {
-          if (active.incoming) {
-            await Promise.race([
-              active.incoming,
-              new Promise<void>((resolve) => setTimeout(resolve, INCOMING_WAIT_MS)),
-            ]);
-          }
+          await active.incoming;
           await this.#playTo(active, 1);
           await this.#commitDeferredNavigation(active);
           return true;
@@ -506,12 +502,14 @@ export class CapturedPageTurn {
    * Finger-tracked turn: captures, navigates instantly under the overlay,
    * then applies the latest `moveDrag` sample (including samples buffered
    * during capture). Resolves false when the turn could not start (no host
-   * element/rect).
+   * element/rect). `_origin` is how far the finger had gone when it took the
+   * page, in page widths, for a native scene that follows the finger itself.
    */
   async beginDrag(
     forward: boolean,
     rtl: boolean,
     style: CapturedTurnStyle = 'curl',
+    _origin = 0,
   ): Promise<boolean> {
     // A finger that lands while a programmatic capture is running belongs to
     // that navigation epoch. Do not queue a fresh captured turn behind it;
@@ -640,6 +638,7 @@ export class CapturedPageTurn {
       try {
         this.#applyDragSession(active, session);
         if (commit) {
+          await active.incoming;
           await this.#playTo(active, 1, releaseVelocity);
           await this.#commitDeferredNavigation(active);
         } else {
@@ -662,6 +661,8 @@ export class CapturedPageTurn {
         }
       } finally {
         if (this.#active === active) this.#disposeActive();
+        // A cancelled leaf can still have its cover up, over the next turn.
+        await active.incoming;
         this.#busyDragSessions.delete(session);
       }
     });
@@ -1036,16 +1037,17 @@ export class CapturedPageTurn {
    * that column behind the old page, so the host first freezes the region's
    * on-screen pixels natively, the overlay is clipped to the leaf side to
    * expose the live column to the platform snapshot, and both are restored
-   * in order before the native cover comes down. The turn keeps animating
-   * throughout; the texture is swapped in as soon as it arrives.
+   * in order before the native cover comes down. The leaf keeps following a
+   * finger throughout, but only plays out once this is done.
    */
   async #captureIncoming(active: ActiveTurn, rect: CaptureRect) {
-    const half = rect.width / 2;
+    // Half an odd width, up to the next whole pixel: macOS cuts the rest off.
+    const width = Math.ceil(rect.width / 2);
     // The leaf lands on the column opposite its grabbed edge.
     const inner: CaptureRect = {
-      x: active.rendererRtl ? rect.x + half : rect.x,
+      x: active.rendererRtl ? rect.x + rect.width - width : rect.x,
       y: rect.y,
-      width: half,
+      width,
       height: rect.height,
     };
     const uncover = await this.#host.coverRegion!(inner);
@@ -1078,7 +1080,7 @@ export class CapturedPageTurn {
     const bitmap = await decodeCapture(image);
     try {
       if (this.#active !== active || this.#host.isCaptureAllowed?.() === false) return;
-      active.renderer.setIncoming?.(bitmap);
+      active.renderer.setIncoming?.(bitmap, width);
       this.#draw(active);
     } finally {
       bitmap.close();

@@ -7,11 +7,12 @@ fn main() {
         build_windows_thumbnail();
     }
 
-    // Gradle invokes Cargo again after the CLI builds the first ABI. Generate
-    // the embedded assets before rustc starts so they aren't newer than the
-    // library when Cargo checks it a second time.
+    // Gradle invokes Cargo again after the CLI builds the first ABI, and Xcode
+    // runs it for the build and again for the archive. Generate the embedded
+    // assets before rustc starts so they aren't newer than the library when
+    // Cargo checks it a second time.
     let mut attributes = tauri_build::Attributes::new();
-    if target_os == "android" && !tauri_build::is_dev() {
+    if matches!(target_os.as_str(), "android" | "ios") && !tauri_build::is_dev() {
         attributes = attributes.codegen(tauri_build::CodegenContext::new());
     }
 
@@ -74,6 +75,11 @@ fn main() {
             "spawn_fresh_browser",
             "verify_update_signature",
             "install_nightly_update",
+            "neutts_status",
+            "neutts_install",
+            "neutts_uninstall",
+            "neutts_synthesize",
+            "neutts_unload",
             "localsend_start",
             "localsend_stop",
             "localsend_get_status",

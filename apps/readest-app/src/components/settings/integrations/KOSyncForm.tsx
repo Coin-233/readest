@@ -84,6 +84,8 @@ const KOSyncForm: React.FC<KOSyncFormProps> = ({ onBack }) => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const debouncedSaveDeviceName = useCallback(
     debounce((newDeviceName: string) => {
+      // As they are now: Disconnect or a switch may have changed them since the edit.
+      const { settings } = useSettingsStore.getState();
       const newSettings = {
         ...settings,
         kosync: { ...settings.kosync, deviceName: newDeviceName },
@@ -91,7 +93,7 @@ const KOSyncForm: React.FC<KOSyncFormProps> = ({ onBack }) => {
       setSettings(newSettings);
       saveSettings(envConfig, newSettings);
     }, 500),
-    [settings, setSettings, saveSettings, envConfig],
+    [setSettings, saveSettings, envConfig],
   );
 
   const handleDeviceNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -109,6 +111,7 @@ const KOSyncForm: React.FC<KOSyncFormProps> = ({ onBack }) => {
         return;
       }
       setHeaderError('');
+      const { settings } = useSettingsStore.getState();
       const kosync = {
         ...settings.kosync,
         customHeaders: hasCustomHeaders(parsed.headers) ? parsed.headers : undefined,
@@ -117,7 +120,7 @@ const KOSyncForm: React.FC<KOSyncFormProps> = ({ onBack }) => {
       setSettings(newSettings);
       saveSettings(envConfig, newSettings);
     }, 500),
-    [settings, setSettings, saveSettings, envConfig],
+    [setSettings, saveSettings, envConfig],
   );
 
   const handleCustomHeadersChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -163,12 +166,22 @@ const KOSyncForm: React.FC<KOSyncFormProps> = ({ onBack }) => {
   };
 
   const handleDisconnect = async () => {
-    const kosync = { ...settings.kosync, userkey: '', enabled: false };
+    debouncedSaveCustomHeaders.cancel();
+    const kosync = {
+      ...settings.kosync,
+      userkey: '',
+      // They were for this server: the next one connected here must not get them.
+      customHeaders: undefined,
+      allowSelfSignedCert: undefined,
+      enabled: false,
+    };
     const newSettings = { ...settings, kosync };
     setSettings(newSettings);
-    await saveSettings(envConfig, newSettings);
     setUsername('');
+    setCustomHeadersInput('');
+    setAllowSelfSignedCert(true);
     setHeaderError('');
+    await saveSettings(envConfig, newSettings);
     eventDispatcher.dispatch('toast', { message: _('Disconnected'), type: 'info' });
   };
 

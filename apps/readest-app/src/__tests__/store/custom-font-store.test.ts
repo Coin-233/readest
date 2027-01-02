@@ -129,6 +129,52 @@ describe('customFontStore', () => {
       expect(restored.deletedAt).toBeUndefined();
     });
 
+    // ── weights that share one name (issue #7913) ──────────────────
+    // In Chinese a font is listed under its family name alone, and some fonts
+    // name every weight alike, so the name can't tell a family's files apart.
+
+    const importSerif = (weight: number, style: CustomFont['style'] = 'normal', copy = 1) =>
+      useCustomFontStore.getState().addFont(`bundle-${copy}/Serif-${weight}-${style}.otf`, {
+        name: '思源宋体 CN',
+        family: '思源宋体 CN',
+        weight,
+        style,
+        contentId: `cid-${weight}-${style}-${copy}`,
+      });
+
+    test('importing the weights of a family keeps each of them', () => {
+      const imported = [importSerif(300), importSerif(400), importSerif(700)];
+      imported.push(importSerif(400, 'italic'));
+
+      const { fonts } = useCustomFontStore.getState();
+      expect(fonts.map((font) => `${font.weight} ${font.style}`)).toEqual([
+        '300 normal',
+        '400 normal',
+        '700 normal',
+        '400 italic',
+      ]);
+      expect(new Set(imported.map((font) => font.id)).size).toBe(4);
+    });
+
+    test('importing another file of a weight replaces that weight only', () => {
+      importSerif(300);
+      const bold = importSerif(700);
+
+      expect(importSerif(700, 'normal', 2).id).toBe(bold.id);
+      const { fonts } = useCustomFontStore.getState();
+      expect(fonts.map((font) => font.path)).toEqual([
+        'bundle-1/Serif-300-normal.otf',
+        'bundle-2/Serif-700-normal.otf',
+      ]);
+    });
+
+    test('importing a font again that was listed without its weight replaces it', () => {
+      const { id } = useCustomFontStore.getState().addFont('Serif.otf', { name: '思源宋体 CN' });
+
+      expect(importSerif(400).id).toBe(id);
+      expect(useCustomFontStore.getState().fonts).toHaveLength(1);
+    });
+
     // ── reincarnation on re-import (issue #4410) ───────────────────
     // Deleting a font writes a server-side tombstone. Under CRDT
     // remove-wins a plain re-upload can't revive it, so the next pull
@@ -972,6 +1018,7 @@ describe('font folders', () => {
 
   const createFolderService = (files: Record<string, string[] | Error>) => {
     const sizes: Record<string, number> = {};
+    const links: Record<string, string> = {};
     const openFile = vi.fn(
       async (path: string) => new File([await readFile(sans)], path.split('/').pop()!),
     );
@@ -980,12 +1027,12 @@ describe('font folders', () => {
       readDirectory: vi.fn(async (path: string) => {
         const names = files[path];
         if (!Array.isArray(names)) throw names ?? new Error('missing');
-        return names.map((name) => ({ path: name, size: sizes[name] ?? 1 }));
+        return names.map((name) => ({ path: name, size: sizes[name] ?? 1, target: links[name] }));
       }),
       isDirectory: vi.fn(async (path: string) => path !== '/Volumes/Unplugged'),
       openFile,
     } as unknown as AppService;
-    return { appService, openFile, sizes };
+    return { appService, openFile, sizes, links };
   };
 
   const scan = (appService: AppService, folders: string[]) => {
@@ -1135,6 +1182,44 @@ describe('font folders', () => {
     });
     await scan(appService, [folder]);
     expect(listed()).toEqual([folder + '/Sans.TTF']);
+  });
+
+  // GNU Stow and Nix home-manager fill a folder with links (#9869).
+  test('reads a linked font from the file the link leads to', async () => {
+    const { appService, openFile, links } = createFolderService({
+      [folder]: ['Sans.ttf', '.hidden/Sans.ttf', 'Own.ttf'],
+    });
+    links['Sans.ttf'] = '/home/me/.dotfiles/Sans.ttf';
+    links['.hidden/Sans.ttf'] = '/nix/store/Sans.ttf';
+    await scan(appService, [folder]);
+
+    expect(appService.readDirectory).toHaveBeenCalledWith(folder, 'None', expect.any(Array), true);
+    const paths = ['/home/me/.dotfiles/Sans.ttf', folder + '/Own.ttf'];
+    expect(listed()).toEqual(paths);
+    expect(openFile.mock.calls.map(([path]) => path)).toEqual(paths);
+
+    // An update that links to another file is another font.
+    links['Sans.ttf'] = '/home/me/.dotfiles/new/Sans.ttf';
+    await scan(appService, [folder]);
+    expect(listed()).toEqual(['/home/me/.dotfiles/new/Sans.ttf', folder + '/Own.ttf']);
+  });
+
+  test('lists a font once when several links lead to it', async () => {
+    const { appService, openFile, links } = createFolderService({
+      [folder]: ['a/Sans.ttf', 'b/Sans.ttf', 'Own.ttf', 'Alias.ttf'],
+    });
+    links['a/Sans.ttf'] = links['b/Sans.ttf'] = '/nix/store/Sans.ttf';
+    links['Alias.ttf'] = folder + '/Own.ttf';
+    await scan(appService, [folder]);
+
+    expect(listed()).toEqual(['/nix/store/Sans.ttf', folder + '/Own.ttf']);
+    expect(openFile).toHaveBeenCalledTimes(2);
+  });
+
+  test('lists two fonts whose short ids are the same', async () => {
+    const { appService } = createFolderService({ '/fonts': ['Font3907.ttf', 'Font9687.ttf'] });
+    await scan(appService, ['/fonts']);
+    expect(listed('/fonts')).toEqual(['/fonts/Font3907.ttf', '/fonts/Font9687.ttf']);
   });
 
   test('marks a folder it cannot read and still lists the others', async () => {

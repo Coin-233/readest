@@ -9,6 +9,9 @@
 /* The built-in Readest themes, compiled from themes.ts (see daisyui-themes.ts). */
 @plugin './daisyui-themes.ts';
 
+/* A low screen, such as a phone on its side. */
+@custom-variant short (@media (max-height: 34rem));
+
 @custom-variant eink (html[data-eink='true'] &);
 @custom-variant not-eink (html:not([data-eink='true']) &);
 /* An Android e-ink launch, while native loading dots show behind the page: see
@@ -533,7 +536,8 @@
      `display: none`, which any display utility on the content (`inline`,
      `flex`) overrides, leaving an invisible but clickable menu in place. */
   :where(
-    .dropdown:not(details, .dropdown-open, .dropdown-hover:hover, :focus-within) .dropdown-content
+    .dropdown:not(details, .dropdown-open, .dropdown-hover:hover, :focus-within) .dropdown-content,
+    .dropdown-close .dropdown-content
   ) {
     visibility: hidden;
   }
@@ -876,6 +880,18 @@
      the tap deserves (#5401). */
   .window-button:only-child::before {
     inset: -10px;
+  }
+
+  /* A maximized window ends at the edge of the screen, where the pointer stops:
+     pushed up it stays on a button, and into the corner on close (#9902). The
+     tallest header has 20px above its buttons. Close also has to cover its
+     header's padding: 16px, unless the header sets another. */
+  .window-buttons[data-maximized] .window-button::before {
+    top: -20px;
+  }
+
+  .window-buttons[data-maximized] .window-button:last-child::before {
+    inset-inline-end: calc(-1 * var(--window-edge-gap, 16px));
   }
 
   input[type='range'].slider-input {

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   xray: null as unknown,
@@ -43,6 +43,8 @@ vi.mock('@/services/xray/xrayService', async () => {
     getBookMentions: h.getBookMentions,
     isXRayAvailable: () => h.available,
     useXRaySpoilerFree: () => h.spoilerFree,
+    isXRaySpoilerFree: () => h.spoilerFree,
+    forgetShelfXRay: vi.fn(),
     openQuote: h.openQuote,
     openMention: h.openMention,
     updateXRay: h.updateXRay,
@@ -58,6 +60,8 @@ import XRayView from '@/app/reader/components/notebook/XRayView';
 import { XRay } from '@/services/xray/snapshot';
 import type { XRayData, XRayEntity } from '@/services/xray/types';
 import { useXRayStore } from '@/services/xray/xrayService';
+import { useReaderProgressStore } from '@/store/readerProgressStore';
+import type { BookProgress } from '@/types/book';
 
 const entity = (name: string, patch: Partial<XRayEntity> = {}): XRayEntity => ({
   name,
@@ -171,6 +175,21 @@ describe('XRayView', () => {
     expect(h.getBookMentions).not.toHaveBeenCalled();
   });
 
+  it('keeps a card open when the X-Ray is read further', async () => {
+    const { container } = await renderView();
+    const card = () => screen.getByText('Boris').closest('details')!;
+    card().open = true;
+    fireEvent(card(), new Event('toggle'));
+    const further = new XRay();
+    further.add(data);
+    further.add({ entities: [entity('Carl')], relationships: [], events: [] });
+    h.xray = further;
+    await act(async () => useXRayStore.setState({ revision: 1 }));
+    expect(screen.getByText('Carl')).toBeTruthy();
+    expect(card().open).toBe(true);
+    expect(container.querySelectorAll('details[open]')).toHaveLength(1);
+  });
+
   it('browses by kind, and the timeline', async () => {
     await renderView();
     expect(screen.queryByText('Kazan')).toBeNull();
@@ -206,6 +225,27 @@ describe('XRayView', () => {
     expect(screen.getByRole('status')).toBe(status);
     expect(status.textContent).toBe('X-Ray is behind your page. Update X-Ray to catch up.');
     act(() => useXRayStore.setState({ updates: { hash: { running: true } } }));
+    expect(status.textContent).toBe('');
+  });
+
+  it.each([
+    ['an empty tab', true],
+    ['an X-Ray', false],
+  ])('says under %s that Update found nothing to read, until the page turns', async (_, empty) => {
+    const turnTo = (location: string) =>
+      useReaderProgressStore.setState({
+        progresses: { 'hash-1': { location } as BookProgress },
+      });
+    turnTo('cfi-page');
+    onTestFinished(() => useReaderProgressStore.setState({ progresses: {} }));
+    if (empty) h.xray = null;
+    await renderView();
+    const status = screen.getByRole('status');
+    act(() =>
+      useXRayStore.setState({ updates: { hash: { running: false, nothingNewAt: 'cfi-page' } } }),
+    );
+    expect(status.textContent).toBe('X-Ray has nothing new to read up to your page.');
+    await act(async () => turnTo('cfi-next'));
     expect(status.textContent).toBe('');
   });
 

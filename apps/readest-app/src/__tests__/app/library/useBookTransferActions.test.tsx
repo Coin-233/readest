@@ -69,10 +69,19 @@ vi.mock('@/services/sync/file/runLibrarySync', () => ({
 const downloadBookOrbitEbook = vi.hoisted(() =>
   vi.fn(async (_appService: AppService, _book: Book): Promise<boolean> => true),
 );
+const updateBookOrbitEbook = vi.hoisted(() =>
+  vi.fn(async (_appService: AppService, _book: Book): Promise<Book | null> => null),
+);
 vi.mock('@/services/bookorbit/librarySync', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/bookorbit/librarySync')>()),
   downloadBookOrbitEbook,
+  updateBookOrbitEbook,
 }));
+
+const downloadGrimmoryEbook = vi.hoisted(() =>
+  vi.fn(async (_appService: AppService, _book: Book): Promise<Book | null> => null),
+);
+vi.mock('@/services/grimmory/librarySync', () => ({ downloadGrimmoryEbook }));
 
 vi.mock('@/services/transferManager', () => ({
   transferManager: {
@@ -590,5 +599,111 @@ describe('useBookTransferActions BookOrbit books', () => {
     expect(downloadBook).not.toHaveBeenCalled();
     expect(ok).toBe(false);
     expect(dispatchSpy).toHaveBeenCalledWith('toast', expect.objectContaining({ type: 'error' }));
+  });
+
+  describe('with a newer file on the server (#9996)', () => {
+    const outdated = (overrides: Partial<Book> = {}) =>
+      makeBook({
+        downloadedAt: 500,
+        ...overrides,
+        metadata: {
+          title: 'Title',
+          author: 'Author',
+          language: 'en',
+          bookOrbitSource: 'bookorbit:ebook:1:2',
+          bookOrbitUpdate: true,
+        },
+      });
+    const run = async (book: Book) => {
+      const downloadBook = vi.fn(async () => {});
+      const dispatch = vi.spyOn(eventDispatcher, 'dispatch');
+      const { result, getProgress } = setup({ downloadBook } as unknown as AppService);
+      const ok = await result.current.handleBookDownload(book, { queued: false });
+      const toasts = dispatch.mock.calls.map(([, toast]) => (toast as { message: string }).message);
+      expect(getProgress()).toEqual({});
+      return { ok, toasts, downloadBook };
+    };
+
+    it.each([
+      ['a downloaded book', 500],
+      ['a book without a download here', null],
+    ])('replaces %s and goes on with the new entry', async (_, downloadedAt) => {
+      const book = outdated({ downloadedAt });
+      updateBookOrbitEbook.mockResolvedValueOnce({ ...book, hash: 'book-2', downloadedAt: 900 });
+      expect(await run(book)).toMatchObject({ ok: true, toasts: ['Book updated: Title'] });
+      expect(downloadBookOrbitEbook).not.toHaveBeenCalled();
+      // What opens or shows the entry it was given finds the new one.
+      expect(book).toMatchObject({ hash: 'book-2', downloadedAt: 900 });
+    });
+
+    it('says nothing about a book deleted meanwhile, and leaves no file of it', async () => {
+      const book = outdated();
+      useLibraryStore.getState().setLibrary([book]);
+      updateBookOrbitEbook.mockImplementationOnce(async () => {
+        useLibraryStore.getState().setLibrary([{ ...book, deletedAt: 600 }]);
+        return null;
+      });
+      expect(await run(book)).toMatchObject({ ok: false, toasts: [] });
+      expect(deleteBook).toHaveBeenCalledWith(expect.objectContaining({ hash: 'book-1' }), 'local');
+    });
+
+    it('reports a failure and keeps the copy, without fetching the old one again', async () => {
+      updateBookOrbitEbook.mockRejectedValueOnce(new Error('BookOrbit file download failed: 503'));
+      const book = outdated({ uploadedAt: 400 });
+      const { ok, toasts, downloadBook } = await run(book);
+      expect({ ok, toasts }).toEqual({ ok: false, toasts: ['Failed to download book: Title'] });
+      expect(downloadBook).not.toHaveBeenCalled();
+      expect(book.hash).toBe('book-1');
+    });
+
+    it('opens the copy in the cloud when the server cannot be reached', async () => {
+      updateBookOrbitEbook.mockRejectedValueOnce(new Error('BookOrbit file download failed: 503'));
+      const { ok, downloadBook } = await run(outdated({ downloadedAt: null, uploadedAt: 400 }));
+      expect(ok).toBe(true);
+      expect(downloadBook).toHaveBeenCalled();
+    });
+  });
+});
+
+describe('useBookTransferActions Grimmory books (#10187)', () => {
+  const listed = (overrides: Partial<Book> = {}) =>
+    makeBook({
+      ...overrides,
+      metadata: {
+        title: 'Title',
+        author: 'Author',
+        language: 'en',
+        grimmorySource: 'grimmory:book:7',
+      },
+    });
+  const run = async (book: Book) => {
+    const downloadBook = vi.fn(async () => {});
+    const dispatch = vi.spyOn(eventDispatcher, 'dispatch');
+    const { result } = setup({ downloadBook } as unknown as AppService);
+    const ok = await result.current.handleBookDownload(book, { queued: false });
+    const toasts = dispatch.mock.calls.map(([, toast]) => (toast as { message: string }).message);
+    return { ok, toasts, downloadBook };
+  };
+
+  it('downloads from there and goes on with the hash of the file', async () => {
+    const book = listed();
+    downloadGrimmoryEbook.mockResolvedValueOnce({ ...book, hash: 'file-hash', downloadedAt: 900 });
+    const { ok, toasts, downloadBook } = await run(book);
+    expect({ ok, toasts }).toEqual({ ok: true, toasts: ['Book downloaded: Title'] });
+    expect(downloadBook).not.toHaveBeenCalled();
+    expect(book).toMatchObject({ hash: 'file-hash', downloadedAt: 900 });
+  });
+
+  it('reports a failure of a book kept nowhere else', async () => {
+    downloadGrimmoryEbook.mockRejectedValueOnce(new Error('403'));
+    const { ok, toasts, downloadBook } = await run(listed());
+    expect({ ok, toasts }).toEqual({ ok: false, toasts: ['Failed to download book: Title'] });
+    expect(downloadBook).not.toHaveBeenCalled();
+  });
+
+  it('does not upload one', async () => {
+    const { result } = setup();
+    expect(await result.current.handleBookUpload(listed({ downloadedAt: 5 }))).toBe(false);
+    expect(queueUpload).not.toHaveBeenCalled();
   });
 });

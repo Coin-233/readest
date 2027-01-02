@@ -1,9 +1,14 @@
 import { unzipSync, zipSync } from 'fflate';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cdp } from 'vitest/browser';
+import { bindComicPanels, closePanel, openPanel } from '@/app/reader/utils/comicPanels';
 import { isRendered } from '@/app/reader/utils/followRange';
 import { type Crop, originalPageRect, originalPageRects } from '@/app/reader/utils/pageMargins';
-import { bindSplitPages, splitWidePage } from '@/app/reader/utils/splitWidePages';
+import {
+  bindSplitPages,
+  splitWidePage,
+  withWidePagesAlone,
+} from '@/app/reader/utils/splitWidePages';
 import { cropPDFPage, getPDFPage, withTrimmedPDFMargins } from '@/app/reader/utils/trimPDFMargins';
 import { DocumentLoader } from '@/libs/document';
 import type { FoliateView } from '@/types/view';
@@ -35,23 +40,23 @@ const makeComic = async () => {
   return new File([new Uint8Array(zipSync(files))], 'spread.cbz');
 };
 
-/** Three pages, the middle one a scan of two in blue and red, with a line and a link on each. */
-const makePDF = () => {
+/** Pages 200 or 400 wide. A wide one is a scan of two in blue and red, with a line and a link on each. */
+const makePDF = (widths = [200, 400, 200]) => {
   const half = (x: number, color: string, side: string) =>
     `${color} rg ${x} 0 200 300 re f 0 g BT /F1 12 Tf ${x + 20} 200 Td (Text ${side}) Tj ET`;
   const spread = `${half(0, '0 0 1', 'left')} ${half(200, '1 0 0', 'right')}`;
   const page = (width: number, rest: string) =>
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} 300] /Resources << /Font << /F1 7 0 R >> >> ${rest} >>`;
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} 300] /Resources << /Font << /F1 3 0 R >> >> ${rest} >>`;
   const link = (x: number) =>
-    `<< /Type /Annot /Subtype /Link /Rect [${x} 100 ${x + 60} 120] /Border [0 0 0] /Dest [5 0 R /Fit] >>`;
+    `<< /Type /Annot /Subtype /Link /Rect [${x} 100 ${x + 60} 120] /Border [0 0 0] /Dest [${4 + widths.length} 0 R /Fit] >>`;
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>',
-    page(200, ''),
-    page(400, `/Contents 6 0 R /Annots [${link(20)} ${link(220)}]`),
-    page(200, ''),
-    `<< /Length ${spread.length} >>\nstream\n${spread}\nendstream`,
+    `<< /Type /Pages /Kids [${widths.map((_, i) => `${5 + i} 0 R`).join(' ')}] /Count ${widths.length} >>`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${spread.length} >>\nstream\n${spread}\nendstream`,
+    ...widths.map((width) =>
+      page(width, width > 300 ? `/Contents 4 0 R /Annots [${link(20)} ${link(220)}]` : ''),
+    ),
   ];
   let pdf = '%PDF-1.7\n';
   const offsets = objects.map((object, i) => {
@@ -66,7 +71,13 @@ const makePDF = () => {
   return new File([pdf], 'spread.pdf', { type: 'application/pdf' });
 };
 
-const openBook = async (file: File, dir: string, flow = 'paginated', crop?: Crop | 'auto') => {
+const openBook = async (
+  file: File,
+  dir: string,
+  flow = 'paginated',
+  crop?: Crop | 'auto',
+  spread = 'none',
+) => {
   await import('foliate-js/view.js');
   const { book } = await new DocumentLoader(file).open();
   book.dir = dir;
@@ -74,8 +85,10 @@ const openBook = async (file: File, dir: string, flow = 'paginated', crop?: Crop
   view = v;
   v.style.cssText = 'display:block;width:390px;height:720px';
   document.body.append(v);
-  await v.open(crop === 'auto' ? withTrimmedPDFMargins(book, v) : book);
-  v.renderer.setAttribute('spread', 'none');
+  if (spread !== 'none') Object.assign(v.style, { width: '1280px', height: '800px' });
+  const shownBook = crop === 'auto' ? withTrimmedPDFMargins(book, v) : book;
+  await v.open(file.type === 'application/pdf' ? withWidePagesAlone(shownBook) : shownBook);
+  v.renderer.setAttribute('spread', spread);
   v.renderer.setAttribute('flow', flow);
   v.addEventListener('load', (event) => {
     const { doc, index } = (event as CustomEvent).detail;
@@ -110,6 +123,94 @@ const atTop = (r: FoliateView['renderer']) => {
   const y = r.getBoundingClientRect().top + 1 - frame.top;
   return `${r.primaryIndex + 1} ${y < frame.height / 2 - 1 ? 'left' : 'right'}`;
 };
+
+describe('Panel View', () => {
+  it.each([
+    'rtl',
+    'ltr',
+  ])('turns within one page and reopens at the same panel (%s)', async (dir) => {
+    // The first two panels share a bottom edge but start at different heights.
+    const sample = unzipSync(new Uint8Array(await (await makeComic()).arrayBuffer()));
+    const sheet = new OffscreenCanvas(1184, 1524);
+    const ctx = sheet.getContext('2d')!;
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, sheet.width, sheet.height);
+    for (let i = 0; i < 4; i++) {
+      const x = (i % 2) * 600;
+      const inset = i === 0 ? 120 : 0;
+      const y = Math.floor(i / 2) * 770 + inset;
+      const image = await createImageBitmap(new Blob([new Uint8Array(sample['01.png']!)]));
+      ctx.save();
+      // The lower frames share a diagonal gutter. Their rectangles overlap.
+      if (i >= 2) ctx.transform(0.965, 0, -0.05, 1, 76.5, 0);
+      ctx.drawImage(image, x, y, 584, 754 - inset);
+      image.close();
+      ctx.lineWidth = 4;
+      ctx.strokeRect(x + 2, y + 2, 580, 750 - inset);
+      ctx.restore();
+    }
+    const first = new Uint8Array(await (await sheet.convertToBlob()).arrayBuffer());
+    const file = new File(
+      [new Uint8Array(zipSync({ '01.png': first, '02.png': sample['02.png']! }))],
+      'panels.cbz',
+    );
+    const r = await openBook(file, dir);
+    const start = () => bindComicPanels(view!, HASH, (key) => key, true);
+    let stop = start();
+    try {
+      await r.goTo({ index: 0 });
+      const panel = () => {
+        const frame = shownPage(r).defaultView!.frameElement!.getBoundingClientRect();
+        const area = r.getBoundingClientRect();
+        const x = area.left + area.width / 2 - (frame.left + frame.width / 2);
+        const y = area.top + area.height / 2 - (frame.top + frame.height / 2);
+        if (Math.abs(x) < 5 && Math.abs(y) < 5) return 'whole';
+        return `${y < 0 ? 'top' : 'bottom'} ${x < 0 ? 'left' : 'right'}`;
+      };
+      const firstSide = dir === 'rtl' ? 'right' : 'left';
+      const secondSide = dir === 'rtl' ? 'left' : 'right';
+      await expect.poll(panel).toBe(`top ${firstSide}`);
+      await r.next();
+      expect(panel()).toBe(`top ${secondSide}`);
+      await r.next();
+      expect(panel()).toBe(`bottom ${firstSide}`);
+      stop();
+      stop = start();
+      await expect.poll(panel).toBe(`bottom ${firstSide}`);
+      await r.prev();
+      expect(panel()).toBe(`top ${secondSide}`);
+      await r.next();
+      expect(panel()).toBe(`bottom ${firstSide}`);
+      await r.next();
+      expect(r.primaryIndex).toBe(0);
+      expect(panel()).toBe(`bottom ${secondSide}`);
+      await r.next();
+      expect(shown(r)).toBe('2 ' + firstSide);
+      await r.prev();
+      await expect.poll(panel).toBe(`bottom ${secondSide}`);
+      // The same x coordinate is on opposite sides of the slanted gutter.
+      const doc = shownPage(r);
+      closePanel(doc);
+      expect(panel()).toBe('whole');
+      const image = doc.images[0]!;
+      const rect = image.getBoundingClientRect();
+      image.addEventListener('click', openPanel, { once: true });
+      image.dispatchEvent(
+        new MouseEvent('click', {
+          clientX: rect.left + rect.width * 0.5,
+          clientY: rect.top + rect.height * (dir === 'rtl' ? 0.54 : 0.96),
+        }),
+      );
+      expect(panel()).toBe(`bottom ${secondSide}`);
+      closePanel(doc);
+      expect(panel()).toBe('whole');
+      await r.next();
+      expect(shown(r)).toBe('2 ' + firstSide);
+    } finally {
+      stop();
+    }
+  });
+});
 
 describe('Split Wide Pages (#9233)', () => {
   it.each([
@@ -514,6 +615,90 @@ describe('Split Wide Pages of a PDF in paged reading (#2611)', () => {
     await r.prev();
     expect(r.primaryIndex).toBe(1);
     check(second, first, b);
+  });
+
+  // Two of these pages fit side by side in this window.
+  describe('with two pages in view', () => {
+    /** The pages in view and the half shown of a wide one, as in "2 left" or "4|5". */
+    const inView = (r: FoliateView['renderer']) =>
+      r
+        .getContents()
+        .map(({ doc, index }) => ({ frame: doc.defaultView!.frameElement!, page: index! + 1 }))
+        .filter(({ frame }) => frame.checkVisibility({ visibilityProperty: true }))
+        .map(({ frame, page }) => {
+          const { left, width } = frame.getBoundingClientRect();
+          const whole = originalPageRect(frame);
+          if (whole.width < width * 1.5) return { left, name: `${page}` };
+          return { left, name: `${page} ${whole.left > left - width / 2 ? 'left' : 'right'}` };
+        })
+        .sort((a, b) => a.left - b.left)
+        .map(({ name }) => name)
+        .join('|');
+    const readThrough = async (r: FoliateView['renderer']) => {
+      const pages = [inView(r)];
+      while (!r.atEnd && pages.length < 20) {
+        await r.next();
+        pages.push(inView(r));
+      }
+      const back = [inView(r)];
+      while (!r.atStart && back.length < 20) {
+        await r.prev();
+        back.push(inView(r));
+      }
+      return { pages, back: back.toReversed() };
+    };
+
+    it.each([
+      ['ltr', 'left', 'right', '4|5'],
+      ['rtl', 'right', 'left', '5|4'],
+    ])('shows a wide page alone and turns through its halves (%s)', async (dir, a, b, tall) => {
+      const file = makePDF([200, 400, 400, 200, 200, 400]);
+      const r = await openBook(file, dir, 'paginated', undefined, 'auto');
+      await r.goTo({ index: 0 });
+      const { pages, back } = await readThrough(r);
+      const wide = (page: number) => [`${page} ${a}`, `${page} ${b}`];
+      expect(pages).toEqual(['1', ...wide(2), ...wide(3), tall, ...wide(6)]);
+      expect(back).toEqual(pages);
+    });
+
+    it('misses no half of a book of wide pages, wherever it opens', async () => {
+      const file = makePDF([400, 400, 400, 400, 400]);
+      const r = await openBook(file, 'ltr', 'paginated', undefined, 'auto');
+      await r.goTo({ index: 2 });
+      expect(inView(r)).toBe('3 left');
+      await r.goTo({ index: 0 });
+      const { pages, back } = await readThrough(r);
+      expect(pages).toEqual([1, 2, 3, 4, 5].flatMap((page) => [`${page} left`, `${page} right`]));
+      expect(back).toEqual(pages);
+    });
+
+    it('keeps two tall pages together at the spine when their margins are trimmed', async () => {
+      const url = new URL('../fixtures/data/sample-alice.pdf', import.meta.url);
+      const file = new File([await (await fetch(url)).blob()], 'a.pdf', {
+        type: 'application/pdf',
+      });
+      const r = await openBook(file, 'ltr', 'paginated', 'auto', 'auto');
+      await r.goTo({ index: 4 });
+      const [left, right] = r
+        .getContents()
+        .map(({ doc }) => doc.defaultView!.frameElement!)
+        .filter((frame) => frame.checkVisibility({ visibilityProperty: true }))
+        .map((frame) => originalPageRect(frame))
+        .sort((a, b) => a.left - b.left);
+      expect(Math.abs(left!.right - right!.left), 'gap at the spine').toBeLessThan(3);
+      expect(Math.abs(left!.top - right!.top), 'one page lower').toBeLessThan(1);
+    });
+
+    it('leaves the book as it was, for when the pages are not split', async () => {
+      const { book } = await new DocumentLoader(makePDF([200, 400])).open();
+      const { sections } = withWidePagesAlone(book);
+      for (const section of sections) await (section as { load?: () => unknown }).load!();
+      expect(sections.map(({ pageSpread }) => pageSpread)).toEqual([undefined, 'center']);
+      expect(book.sections.map(({ pageSpread }) => pageSpread)).toEqual([undefined, undefined]);
+      // Separate Cover Page is switched on the book itself.
+      book.sections[0]!.pageSpread = 'left';
+      expect(sections[0]!.pageSpread).toBe('left');
+    });
   });
 
   it.each(['paginated', 'scrolled'])('goes to the half that has the text (%s)', async (flow) => {
